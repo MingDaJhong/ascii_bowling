@@ -1,0 +1,562 @@
+/*
+ * 版面：每個畫面（.scene）是一個 CSS grid，data-layout 決定東西放哪裡（由 JS 依螢幕方向設定）。
+ *   overlay   橫式：全部疊在 ASCII 畫面上（跟終端機版一樣）
+ *   portrait  直式：遊戲一樣全螢幕、字疊在畫面上；自動示範是上面畫面、下面字幕
+ * <html data-input="keyboard|touch"> 決定顯示鍵盤說明還是觸控按鈕（觸控多了左下、右下角兩個按鈕）。
+ */
+:root {
+  --bg: #000;
+  --fg: #e5e5e5;
+  --dim: #9a9a9a;
+  --accent: #ffd75f;
+  --panel: rgba(0, 0, 0, 0.72);
+  --line: rgba(229, 229, 229, 0.35);
+  --font: Menlo, "SF Mono", Monaco, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Roboto Mono",
+    "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", monospace;
+  --hud: clamp(11px, 0.55vw + 0.45vh + 6px, 15px);
+  --gap: clamp(6px, 1.2vmin, 14px);
+  --btn: clamp(44px, 9vmin, 64px);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+body {
+  font: var(--hud) / 1.4 var(--font);
+  overflow: hidden;
+  overscroll-behavior: none; /* 不要下拉重新整理 */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  user-select: none; /* 長按不要選到字 */
+  -webkit-user-select: none;
+  -webkit-touch-callout: none; /* iOS 長按不要跳出選單 */
+  -webkit-tap-highlight-color: transparent;
+  touch-action: none; /* 不要捲動、雙擊放大 */
+}
+
+#app {
+  position: fixed;
+  inset: 0;
+}
+
+/* ── 畫面 ─────────────────────────────────────────────── */
+.scene {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template: "stage" minmax(0, 1fr) / minmax(0, 1fr);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+.scene > * {
+  grid-area: stage;
+  min-width: 0;
+  min-height: 0;
+}
+
+.stage {
+  position: relative;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.stage canvas {
+  position: absolute;
+  display: block;
+}
+
+.off {
+  visibility: hidden;
+}
+
+.empty {
+  display: none;
+}
+
+/* ── 疊在畫面上的文字 ─────────────────────────────────── */
+.line {
+  white-space: pre;
+}
+
+.info,
+.status,
+.note,
+.help,
+.meter,
+.result {
+  z-index: 1;
+  pointer-events: none;
+}
+
+.info {
+  align-self: start;
+  justify-self: start;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: var(--gap);
+}
+
+.info.bottom {
+  align-self: end;
+}
+
+.info .line,
+.status .line,
+.note,
+.help {
+  background: var(--panel);
+  padding: 0 0.35em;
+}
+
+.status {
+  align-self: start;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: var(--gap);
+}
+
+.note {
+  align-self: end;
+  justify-self: center;
+  margin-bottom: calc(var(--hud) * 2.8);
+  max-width: min(92%, 52em);
+  white-space: normal;
+  text-align: center;
+}
+
+.help {
+  align-self: end;
+  justify-self: center;
+  margin-bottom: var(--gap);
+  max-width: 96%;
+  white-space: normal;
+  text-align: center;
+}
+
+/* 力道表 */
+.meter {
+  align-self: center;
+  justify-self: end;
+  margin-right: var(--gap);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 8px 6px;
+  background: var(--panel);
+}
+
+.meter-body {
+  margin: 0;
+  font: inherit;
+  font-size: clamp(10px, 1.5vh, 13px);
+  line-height: 1.12;
+}
+
+.meter-title,
+.meter-pct,
+.meter-speed,
+.meter-last {
+  white-space: pre;
+}
+
+.meter-pct {
+  font-size: 1.3em;
+  color: var(--accent);
+}
+
+/* 結果 */
+.result {
+  align-self: start;
+  justify-self: center;
+  padding: 0.5em 1.6em 0.6em;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.82);
+  text-align: center;
+}
+
+.result-title {
+  margin-bottom: 0.35em;
+  font-size: 1.15em;
+}
+
+.result.good .result-title {
+  color: var(--accent);
+}
+
+.result-pins {
+  margin: 0;
+  font: inherit;
+  line-height: 1.25;
+}
+
+.result-extra {
+  margin-top: 0.4em;
+  color: var(--accent);
+}
+
+/* 換球的提示：按 Tab（或「換球」）時在畫面中間跳出來，過一下就淡掉 */
+.toast {
+  z-index: 2;
+  pointer-events: none;
+  align-self: center;
+  justify-self: center;
+  max-width: 92%;
+  padding: 0.5em 1.4em 0.7em;
+  border: 1px solid var(--accent);
+  background: rgba(0, 0, 0, 0.88);
+  text-align: center;
+  opacity: 0;
+  transform: scale(0.92);
+  transition: opacity 0.3s, transform 0.3s;
+}
+
+.toast.show {
+  opacity: 1;
+  transform: none;
+  transition-duration: 0.08s; /* 出現要快，消失慢慢淡掉 */
+}
+
+.toast-head {
+  color: var(--dim);
+  font-size: 0.9em;
+}
+
+.toast-name {
+  margin: 0.1em 0 0.4em;
+  color: var(--accent);
+  font-size: 1.7em;
+  letter-spacing: 0.1em;
+}
+
+.toast-list {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.2em 0.9em;
+  color: var(--dim);
+  font-size: 0.9em;
+}
+
+.toast-note {
+  max-width: 26em;
+  margin: 0.5em auto 0;
+  color: var(--dim);
+  font-size: 0.85em;
+}
+
+.toast-item.cur {
+  color: var(--fg);
+  text-decoration: underline;
+  text-underline-offset: 0.3em;
+}
+
+.info .line.flash {
+  color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast {
+    transform: none;
+    transition: none;
+  }
+}
+
+/* 記分表（一般比賽）：放在左上角，步驟那些字往下移 */
+.scene-game.match {
+  --sheet-h: calc(var(--hud) * 4); /* 固定高度，下面的字才知道要讓多少 */
+}
+
+.sheet {
+  z-index: 1;
+  pointer-events: none;
+  align-self: start;
+  justify-self: start;
+  display: flex;
+  height: var(--sheet-h);
+  margin: var(--gap);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font-size: 0.92em;
+  line-height: 1.2;
+}
+
+.sheet-frame {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: 0 0.4em;
+  border-left: 1px solid var(--line);
+}
+
+.sheet-frame:first-child {
+  border-left: 0;
+}
+
+.sheet-no {
+  color: var(--dim);
+  font-size: 0.85em;
+}
+
+.sheet-marks {
+  white-space: pre;
+}
+
+.sheet-frame.cur {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.sheet-frame.cur .sheet-no {
+  color: var(--accent);
+}
+
+.scene-game.match > .info {
+  padding-top: calc(var(--gap) * 1.6 + var(--sheet-h));
+}
+
+/* ── 按鈕 ─────────────────────────────────────────────── */
+.btn {
+  min-width: var(--btn);
+  min-height: var(--btn);
+  padding: 0 0.9em;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(16, 16, 16, 0.88);
+  color: var(--fg);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.btn.small {
+  min-width: 0;
+  min-height: 0;
+  padding: 0.3em 0.8em;
+  font-size: 0.92em;
+}
+
+/* 開關按鈕（灰階）：開著的時候框和字是亮色 */
+.btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.btn.pressed,
+.btn:active {
+  background: var(--fg);
+  color: #000;
+}
+
+@media (hover: hover) {
+  .btn:hover {
+    border-color: var(--fg);
+  }
+}
+
+/* 觸控：左下角「返回」、右下角「換球」（其他操作都是拖曳、點畫面） */
+.corner {
+  z-index: 2;
+  align-self: end;
+  min-width: calc(var(--btn) * 1.5);
+  margin: var(--gap);
+}
+
+.corner-l {
+  justify-self: start;
+}
+
+.corner-r {
+  justify-self: end;
+}
+
+/* 觸控時，說明夾在兩個角落按鈕中間，球種說明放在按鈕上面 */
+[data-input="touch"] .scene-game > .help {
+  max-width: calc(100% - 2 * (var(--btn) * 1.5 + var(--gap) * 2));
+  margin-bottom: calc(var(--gap) + (var(--btn) - 1.4em) / 2);
+}
+
+[data-input="touch"] .scene-game > .note {
+  margin-bottom: calc(var(--btn) + var(--gap) * 2);
+}
+
+/* 遊戲裡的選單：不常用的功能（灰階、全螢幕、重新開始、回主選單）收在這裡 */
+.popup {
+  z-index: 10;
+  display: none;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.55);
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.popup.open {
+  display: grid;
+}
+
+.popup-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  width: min(80vw, 18em);
+  padding: 1em 1.2em 1.2em;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.92);
+}
+
+.popup-title {
+  color: var(--dim);
+  text-align: center;
+}
+
+[data-input="keyboard"] .touch-only {
+  display: none !important;
+}
+
+[data-input="touch"] .key-only {
+  display: none !important;
+}
+
+/* ── 直式（遊戲）：一樣全螢幕，字疊在畫面上 ─────────────────── */
+.scene-game[data-layout="portrait"] > .note {
+  max-width: 92%;
+}
+
+/* ── 直式（自動示範）：上面畫面，下面字幕 ───────────────────── */
+.scene-demo[data-layout="portrait"] {
+  --stage-h: min(100vw, 52vh);
+  grid-template-rows: var(--stage-h) auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "stage"
+    "info"
+    "."
+    "help";
+}
+
+@supports (height: 1dvh) {
+  .scene-demo[data-layout="portrait"] {
+    --stage-h: min(100vw, 52dvh);
+  }
+}
+
+.scene-demo[data-layout="portrait"] > .stage,
+.scene-demo[data-layout="portrait"] > .status {
+  grid-area: stage;
+}
+
+.scene-demo[data-layout="portrait"] > .info {
+  grid-area: info;
+}
+
+.scene-demo[data-layout="portrait"] .info .line,
+.scene-demo[data-layout="portrait"] > .help {
+  background: none;
+}
+
+.scene-demo[data-layout="portrait"] > .help {
+  grid-area: help;
+  margin: var(--gap) 0 0;
+  color: var(--dim);
+}
+
+/* ── 選單 ─────────────────────────────────────────────── */
+.scene-menu .stage {
+  opacity: 0.28;
+}
+
+.menu {
+  z-index: 1;
+  align-self: center;
+  justify-self: center;
+  width: min(92vw, 34em);
+  padding: clamp(16px, 4vmin, 36px);
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.8);
+}
+
+.menu h1 {
+  margin: 0 0 0.2em;
+  font-size: clamp(22px, 5vmin, 34px);
+  letter-spacing: 0.08em;
+}
+
+.menu .sub {
+  margin: 0 0 1.2em;
+  color: var(--dim);
+}
+
+.menu nav {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.item {
+  display: grid;
+  grid-template-columns: 2.6em 1fr;
+  gap: 0.1em 0.6em;
+  padding: 0.7em 0.8em;
+  border: 1px solid transparent;
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.item-key {
+  color: var(--dim);
+}
+
+.item-key::before {
+  content: "[";
+}
+
+.item-key::after {
+  content: "]";
+}
+
+.item-name {
+  font-size: 1.1em;
+}
+
+.item-desc {
+  grid-column: 2;
+  color: var(--dim);
+  font-size: 0.9em;
+}
+
+.item.sel {
+  border-color: var(--fg);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.item.sel .item-key {
+  color: var(--accent);
+}
+
+.hint {
+  margin: 1em 0 0;
+  color: var(--dim);
+  font-size: 0.9em;
+}
+
+.menu-extras {
+  margin-top: 0.8em;
+}
+
+.menu-extras .btn {
+  margin-top: 0.4em;
+}

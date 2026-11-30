@@ -1,0 +1,21 @@
+{
+  "name": "ascii-animation-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@11.1.3",
+  "description": "ASCII 保齡球小遊戲、自動示範和波紋動畫的網頁版（從 Python 終端機版移植）",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "fixtures": "python3 scripts/make_fixtures.py"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}

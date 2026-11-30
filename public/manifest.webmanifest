@@ -1,0 +1,15 @@
+{
+  "name": "ASCII 保齡球",
+  "short_name": "ASCII 保齡球",
+  "description": "用 ASCII 字元畫出來的保齡球小遊戲",
+  "lang": "zh-Hant",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [
+    { "src": "./favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

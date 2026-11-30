@@ -1,0 +1,32 @@
+/** 一個畫面（選單、遊戲、自動示範、波紋）都長這樣，main.ts 負責切換和每一格的更新。 */
+import type { FitOptions } from '../platform/screen'
+
+export interface Scene {
+  readonly root: HTMLElement
+  readonly title: string
+  /** 每一格（requestAnimationFrame）呼叫一次；now 是秒（performance.now() / 1000） */
+  frame(now: number): void
+  /** 鍵盤按鍵；回傳 true 表示這個鍵被用掉了（不要讓瀏覽器捲動頁面、移動焦點） */
+  key(name: string, when: number, repeat: boolean): boolean
+  destroy(): void
+}
+
+export type Navigate = (hash: string) => void
+
+/** 保齡球畫面的格數：瀏覽器比終端機的 Python 版快很多，可以畫得更細（終端機版最多 240 × 72） */
+export const BOWLING_FIT: FitOptions = { maxCols: 320, maxRows: 100, minCell: 5 }
+
+/**
+ * 直式的鏡頭（Frame 的 fitAspect）：直式畫面的大小是看寬度決定的，畫面再高球瓶也不會變大，
+ * 所以比橫式的 FIT_ASPECT（2.6）拉近，球瓶大約大 2.6 / 1.7 ≈ 1.5 倍；代價是近處球道的兩側會切掉一些。
+ * 再拉近（例如 1.6）的話，站在最邊邊的木板（第 5、35 片）時球會被切掉一半。
+ */
+export const PORTRAIT_FIT = 1.7
+
+/** 保齡球畫面會用到的字：亮度字元、描邊字元、大字 */
+export const BOWLING_GLYPHS = ' .-:;+=cx*oXaO#@()/\\_'
+
+/** 直式（高比寬大）？ */
+export function isPortrait(): boolean {
+  return innerHeight > innerWidth
+}

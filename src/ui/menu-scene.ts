@@ -1,0 +1,77 @@
+/**
+ * 選單：背景是淡淡的波紋，前面是三個選項。↑↓ 選擇、Enter 開始，或直接按數字鍵、用點的。
+ * 波紋動畫只當背景，不放進選單；頁面還在，直接開 #/wave 就看得到。
+ */
+import { CHARS, SPEED, render } from '../core/wave'
+import type { Navigate, Scene } from './scene'
+import { Stage, h } from './stage'
+
+const ITEMS = [
+  { hash: '#/match', name: '一般比賽', desc: '打 10 格、計分，全倒和補中照正式規則加分' },
+  { hash: '#/game', name: '自由練習', desc: '不計分，每一球都重新擺滿十支瓶' },
+  { hash: '#/demo', name: '自動示範', desc: '一直播放隨機的全倒球' },
+]
+
+export class MenuScene implements Scene {
+  readonly title = 'ASCII 保齡球'
+  readonly root: HTMLElement
+  private stage = new Stage(CHARS, () => ({ maxCols: 200, maxRows: 70, minCell: 9 }))
+  private start: number | null = null
+  private sel = 0
+  private links: HTMLAnchorElement[]
+
+  constructor(private nav: Navigate) {
+    this.links = ITEMS.map((it, i) =>
+      h('a', { class: 'item', href: it.hash },
+        h('span', { class: 'item-key' }, `${i + 1}`),
+        h('span', { class: 'item-name' }, it.name),
+        h('span', { class: 'item-desc' }, it.desc)))
+    this.links.forEach((a, i) => a.addEventListener('pointerenter', () => this.select(i)))
+    const full = h('button', { class: 'btn small fullscreen' }, '全螢幕')
+    full.addEventListener('click', () => {
+      if (document.fullscreenElement) void document.exitFullscreen()
+      else void document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {})
+    })
+    const extras = h('div', { class: 'menu-extras' })
+    if (document.fullscreenEnabled) extras.append(full)
+    else if (/iP(hone|od)/.test(navigator.userAgent)) extras.append(h('p', { class: 'hint' }, 'iPhone：按「分享」→「加入主畫面」，就能全螢幕玩'))
+    this.root = h('div', { class: 'scene scene-menu', 'data-layout': 'overlay' },
+      this.stage.el,
+      h('div', { class: 'menu' },
+        h('h1', {}, 'ASCII 保齡球'),
+        h('p', { class: 'sub' }, '用字元畫出來的保齡球，原本在終端機裡玩'),
+        h('nav', {}, ...this.links),
+        h('p', { class: 'hint key-only' }, `↑↓ 選擇　Enter 開始（也可以直接按 ${ITEMS.map((_, i) => i + 1).join('、')}）`),
+        h('p', { class: 'hint touch-only' }, '點一下開始'),
+        extras,
+      ),
+    )
+    this.select(0)
+  }
+
+  private select(i: number): void {
+    this.sel = (i + ITEMS.length) % ITEMS.length
+    this.links.forEach((a, k) => a.classList.toggle('sel', k === this.sel))
+  }
+
+  key(name: string, _when: number, repeat: boolean): boolean {
+    if (name === 'up') this.select(this.sel - 1)
+    else if (name === 'down' || name === 'tab') this.select(this.sel + 1)
+    else if (name === 'enter' || name === 'space') {
+      if (!repeat) this.nav(ITEMS[this.sel].hash)
+    } else if (/^[1-9]$/.test(name) && Number(name) <= ITEMS.length) this.nav(ITEMS[Number(name) - 1].hash)
+    else return false
+    return true
+  }
+
+  frame(now: number): void {
+    this.stage.update()
+    this.start ??= now
+    const { cols, rows } = this.stage.screen
+    if (cols > 0) this.stage.screen.draw(render((now - this.start) * SPEED * 0.5, cols, rows))
+  }
+
+  destroy(): void {
+    this.stage.destroy()
+  }
+}
