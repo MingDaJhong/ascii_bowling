@@ -96,6 +96,7 @@ describe('遊戲流程跟 Python 版一樣', () => {
     const g = new Game(new PyRandom(gameData.seed), null, () => now)
     gameData.events.forEach(([key, t], k) => {
       if (key === 'wait') {
+        g.think() // 網頁版出手後球瓶區分好幾格算（見 Game.think()），這裡直接算完
         now = g.t0 + g.replay!.length + RESULT_DELAY + 0.01
         g.update(now)
       } else {

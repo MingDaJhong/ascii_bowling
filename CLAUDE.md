@@ -23,14 +23,17 @@ ASCII 保齡球的網頁版：把 `../ASCII_animation`（Python 終端機版）�
   - `random` → `PyRandom`（同種子同亂數）；**亂數的取用順序要跟 Python 一模一樣**，多取或少取一次後面全部都會不同
 - 例外：`src/core/match.ts`（一般比賽的十格制計分）是網頁版才有的，沒有 Python 對照，測試在 `tests/match.test.ts`；它只透過 `Rules` 介面接到 `Game`，不要為了它去改 `game.ts`
 - 例外：網頁版自己改的物理沒有 Python 對照，測試在 `tests/physics.test.ts`：`physics.ts` 的球瓶區（`PinBody`、`PinDeck`、接觸點和碰撞、`floorDepth`，參數在 `DECK`）、外側比較短的油（`muAt` 的 `taper`）、`balls.ts` 的轉速跟著力道變（`revScale()`）。改之前、之後各跑一次 `pnpm carry`（瓶區看 `pins`，球路、球種看 `balls`）比較。`taper`、`revSpeed` 傳 0 就跟 Python 版一樣，跟 Python 比對的測試要傳 0。球在球道上的部分（`Ball`、`Throw`、`approach`）還是一對一移植
+- 例外：`render.ts` 的 `Grid.mat`（`MAT`，每一格是什麼東西，上色和光暈用）是網頁版才有的輸出，測試在 `tests/screen.test.ts`；它不能影響 `chars`、`tone`（那兩個還是跟 Python 逐格比對）。新的東西要上色就加一種 `MAT`，再到 `platform/screen.ts` 的 `PALETTE` 加顏色
 - Python 版（`../ASCII_animation`）已經不再維護，不要去改它；`scripts/make_fixtures.py` 只產生還是一對一移植的部分
 - `src/core/` 不能碰 DOM、`window`、`performance` 以外的瀏覽器 API（測試在 Node 跑）
 - 網頁版刻意跟 Python 版不同的地方（`Frame` 的 `fitAspect`、HUD 改用 HTML）要在 README 的「跟 Python 版的關係」記下來
 
 ### 畫面和輸入
 
-- 每一格的迴圈（`main.ts` → `scene.frame()` → `core` → `screen.draw()`）不要用框架、不要每格建立大量物件；HTML 文字層用 `setText()`，內容有變才改
-- 一球的物理要算十幾到幾十毫秒（自動示範找一球全倒常要上百毫秒）：畫面還在動的時候要算的，用 `playSteps()`／`searchShot()` 分段，每格只算幾毫秒（見 `demo-scene.ts` 的 `think()`）；遊戲出手是一次算完（球晚一兩格才開始滾，看不出來）
+- 每一格的迴圈（`main.ts` → `scene.frame()` → `core` → `stage.draw()`）不要用框架、不要每格建立大量物件；HTML 文字層用 `setText()`，內容有變才改
+- 畫一格用 `stage.draw(grid)`，不要直接呼叫 `screen.draw()`：能用 WebGL2 的話整個畫面是 `platform/webgl.ts` 用 shader 畫的（上色、光暈、CRT 都在裡面），`screen.draw()`（Canvas 2D，每格一次 `drawImage`，手機上很慢）只是沒有 WebGL2 時的備用。改畫法時兩邊要畫得一樣
+- 畫面設定（彩色／灰階／單色、光暈、CRT）在 `platform/settings.ts`，所有畫面共用；C、G、V 由 `main.ts` 處理，scene 的 `key()` 不要用掉這三個鍵。整個網頁共用一個 WebGL context（`getWebGL()`），不要每個畫面各開一個
+- 一球的物理要算十幾到幾十毫秒（自動示範找一球全倒常要上百毫秒）：畫面還在動的時候要算的，用 `playSteps()`／`searchShot()` 分段，每格只算幾毫秒（見 `demo-scene.ts` 的 `think()`）；遊戲出手也一樣：球道上的部分先算完就開始播，球瓶區由 `game-scene.ts` 每格呼叫 `Game.think()` 分段算，算完之前 `Game.result` 是 `null`，要用結果的地方（例如 `TenPin.settle()`）要等它算完
 - 新的操作要同時想鍵盤和觸控：觸控按鈕用 `bindButton()`（碰到就觸發），出手時間用事件的 `timeStamp`（`eventTime()`）
 - 觸控的遊戲畫面是「拖曳調整、點一下確定」（`bindDrag()`），畫面上只留「返回」、「換球」兩個按鈕，不常用的功能放進右上角「選單」的彈窗；不要再加常駐的按鈕把畫面擠小
 - 版面有兩種（`data-layout`：`overlay`／`portrait`），再乘上鍵盤／觸控（`<html data-input>`），改 CSS 時四種組合都要看；手機測試用 `pnpm dev --host`
@@ -39,4 +42,4 @@ ASCII 保齡球的網頁版：把 `../ASCII_animation`（Python 終端機版）�
 
 - 註解、文件、介面文字用繁體中文，口吻跟現有的一樣（白話、說明為什麼）
 - 部署：推到 `main` 由 `.github/workflows/deploy.yml` 自動發佈；`vite.config.ts` 的 `base: './'` 不要改成絕對路徑
-- 之後的計畫（顏色／光暈、CRT shader、Three.js）寫在 README 的「之後的計畫」，做之前先看那裡
+- 之後的計畫（Three.js 等）寫在 README 的「之後的計畫」，做之前先看那裡；顏色、光暈、字型校正、CRT 濾鏡的做法在 README 的「畫面效果」

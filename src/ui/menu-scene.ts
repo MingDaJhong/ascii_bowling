@@ -1,9 +1,11 @@
 /**
  * 選單：背景是淡淡的波紋，前面是三個選項。↑↓ 選擇、Enter 開始，或直接按數字鍵、用點的。
+ * 下面是畫面設定（彩色／灰階／單色、光暈、CRT 濾鏡），開始玩之前就能先關掉會頭暈的效果。
  * 波紋動畫只當背景，不放進選單；頁面還在，直接開 #/wave 就看得到。
  */
 import { CHARS, SPEED, render } from '../core/wave'
-import type { Navigate, Scene } from './scene'
+import { DisplayButtons } from './display-buttons'
+import { WAVE_TINT, type Navigate, type Scene } from './scene'
 import { Stage, h } from './stage'
 
 const ITEMS = [
@@ -15,7 +17,8 @@ const ITEMS = [
 export class MenuScene implements Scene {
   readonly title = 'ASCII 保齡球'
   readonly root: HTMLElement
-  private stage = new Stage(CHARS, () => ({ maxCols: 200, maxRows: 70, minCell: 9 }))
+  private stage = new Stage(CHARS, () => ({ maxCols: 200, maxRows: 70, minCell: 9 }), { ramp: CHARS, tint: WAVE_TINT })
+  private display = new DisplayButtons('btn small')
   private start: number | null = null
   private sel = 0
   private links: HTMLAnchorElement[]
@@ -32,7 +35,8 @@ export class MenuScene implements Scene {
       if (document.fullscreenElement) void document.exitFullscreen()
       else void document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {})
     })
-    const extras = h('div', { class: 'menu-extras' })
+    const d = this.display
+    const extras = h('div', { class: 'menu-extras' }, h('div', { class: 'menu-display' }, d.look, d.glow, ...(d.crt ? [d.crt] : [])))
     if (document.fullscreenEnabled) extras.append(full)
     else if (/iP(hone|od)/.test(navigator.userAgent)) extras.append(h('p', { class: 'hint' }, 'iPhone：按「分享」→「加入主畫面」，就能全螢幕玩'))
     this.root = h('div', { class: 'scene scene-menu', 'data-layout': 'overlay' },
@@ -68,10 +72,11 @@ export class MenuScene implements Scene {
     this.stage.update()
     this.start ??= now
     const { cols, rows } = this.stage.screen
-    if (cols > 0) this.stage.screen.draw(render((now - this.start) * SPEED * 0.5, cols, rows))
+    if (cols > 0) this.stage.draw(render((now - this.start) * SPEED * 0.5, cols, rows))
   }
 
   destroy(): void {
     this.stage.destroy()
+    this.display.destroy()
   }
 }

@@ -1,5 +1,12 @@
-/** 畫面區：一個會自己配合大小的 <canvas>，加上幾個 DOM 小工具。 */
-import { AsciiScreen, type FitOptions } from '../platform/screen'
+/**
+ * 畫面區：一個會自己配合大小的 <canvas>，加上幾個 DOM 小工具。
+ * 能用 WebGL2 的話，畫面其實是疊在上面的 WebGL canvas 畫的（platform/webgl.ts），原本的 canvas 藏起來、不畫；
+ * 不能用才用 Canvas 2D 畫在原本的 canvas 上。
+ */
+import type { Grid } from '../core/render'
+import { AsciiScreen, type FitOptions, type Look, type ScreenOptions } from '../platform/screen'
+import { crtTooSlow, display } from '../platform/settings'
+import { getWebGL } from '../platform/webgl'
 
 /** 建立元素：h('div', { class: 'x' }, '文字', 子元素…) */
 export function h<K extends keyof HTMLElementTagNameMap>(
@@ -27,11 +34,13 @@ export class Stage {
   readonly screen: AsciiScreen
   private dirty = true
   private ro: ResizeObserver
+  private glOn = false
+  private look: Look = { color: true, glow: true }
 
-  constructor(glyphs: string, private fitOptions: () => FitOptions) {
+  constructor(glyphs: string, private fitOptions: () => FitOptions, opt: ScreenOptions = {}) {
     const canvas = h('canvas', { class: 'screen', 'aria-hidden': 'true' })
     this.el = h('div', { class: 'stage' }, canvas)
-    this.screen = new AsciiScreen(canvas, glyphs)
+    this.screen = new AsciiScreen(canvas, glyphs, opt)
     this.ro = new ResizeObserver(() => (this.dirty = true))
     this.ro.observe(this.el)
     addEventListener('resize', this.markDirty)
@@ -57,6 +66,28 @@ export class Stage {
     this.screen.canvas.style.left = `${left}px`
     this.screen.canvas.style.top = `${top}px`
     return changed
+  }
+
+  /** 畫一格：照設定上色、加光暈、CRT 濾鏡。用 WebGL 畫，不能用的話改用 Canvas 2D（沒有 CRT 濾鏡） */
+  draw(grid: Grid): void {
+    const { screen, look } = this
+    look.color = display.look === 'color'
+    look.glow = display.glow
+    const gl = getWebGL()
+    let on = false
+    if (gl) {
+      if (gl.canvas.parentElement !== this.el) {
+        this.el.append(gl.canvas) // 整個網頁共用一個，搬到這個畫面來
+        gl.resetWatch()
+      }
+      on = gl.draw(screen, grid, look, display.crt)
+      if (on && display.crt && gl.slow) crtTooSlow()
+    }
+    if (!on) screen.draw(grid, look)
+    if (on !== this.glOn) {
+      this.glOn = on
+      this.el.classList.toggle('gl-on', on)
+    }
   }
 
   /** 畫面（canvas）在畫面區裡的上緣，CSS 像素 */

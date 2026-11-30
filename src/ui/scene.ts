@@ -1,5 +1,6 @@
 /** 一個畫面（選單、遊戲、自動示範、波紋）都長這樣，main.ts 負責切換和每一格的更新。 */
-import type { FitOptions } from '../platform/screen'
+import { CHARS, INK } from '../core/render'
+import type { FitOptions, RGB, ScreenOptions } from '../platform/screen'
 
 export interface Scene {
   readonly root: HTMLElement
@@ -25,6 +26,21 @@ export const PORTRAIT_FIT = 1.7
 
 /** 保齡球畫面會用到的字：亮度字元、描邊字元、大字 */
 export const BOWLING_GLYPHS = ' .-:;+=cx*oXaO#@()/\\_'
+
+/** 保齡球畫面的字型校正：亮度字元和它們原本假設的墨水量（照 Menlo 量的） */
+export const BOWLING_SCREEN: ScreenOptions = { ramp: CHARS, ink: INK }
+
+/** 波紋（主選單的背景也是）的顏色 */
+export const WAVE_TINT: RGB = [110, 205, 255]
+
+/** 每一種球的顏色（彩色畫面）：球上只差在指孔，光看形狀不容易分出換了哪一種（key 是 balls.ts 的 BallType.key） */
+export const BALL_COLORS: Record<string, RGB> = {
+  UFO: [196, 128, 255],
+  STRAIGHT: [255, 96, 84],
+  HOOK: [90, 158, 255],
+  'TWO-HAND': [255, 162, 56],
+  REVERSE: [96, 228, 136],
+}
 
 /** 直式（高比寬大）？ */
 export function isPortrait(): boolean {

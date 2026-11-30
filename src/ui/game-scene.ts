@@ -11,18 +11,25 @@
  * 觸控（手機、平板）的操作：
  *   站位、方向  左右拖曳畫面調整，點一下確定
  *   力道        點一下出手；滾球中點一下跳過；看結果時點一下丟下一球
- *   按鈕        左下「返回」回上一步、右下「換球」；灰階、全螢幕、重新開始、回主選單這些不常用的收在右上角的「選單」裡
+ *   按鈕        左下「返回」回上一步、右下「換球」；畫面設定（彩色／灰階／單色、光暈、CRT 濾鏡）、全螢幕、
+ *               重新開始、回主選單這些不常用的收在右上角的「選單」裡
  * 鍵盤的操作不變（core/game.ts 的 HELP）。拖曳、點擊、按鈕最後都轉成同樣的按鍵名稱交給 Game.handle()，遊戲本體不用改。
+ * 這幾個鍵不交給 Game：
+ *   Esc      打開、關掉「選單」（Game 裡 Esc 跟 Backspace 一樣是回上一步，網頁版回上一步只用 Backspace）；
+ *            選單裡 ↑↓ 選擇、Enter 確定、Q 回主選單
+ *   C、G、V  畫面設定是所有畫面共用的（platform/settings.ts，main.ts 處理），Game.tone 每一格照設定改
  *
  * 兩種玩法共用這個畫面：自由練習（每一球都擺滿、不計分）和一般比賽（十格制計分，多一張記分表）。
  */
 import { BALL_TYPES } from '../core/balls'
-import { FreePlay, Game, HELP, SEED, meterText, resultText, type Phase } from '../core/game'
+import { FreePlay, Game, HELP, SEED, meterText, resultText, type Phase, type ShotResult } from '../core/game'
 import { FRAMES, TenPin, score, scoreSheet, spareBanner } from '../core/match'
 import { PyRandom } from '../core/py'
-import { FIT_ASPECT, Frame, putBanner } from '../core/render'
+import { FIT_ASPECT, Frame, MAT, putBanner } from '../core/render'
 import { bindButton, bindDrag, inputMode, onInputMode } from '../platform/input'
-import { BOWLING_FIT, BOWLING_GLYPHS, PORTRAIT_FIT, isPortrait, type Navigate, type Scene } from './scene'
+import { display } from '../platform/settings'
+import { DisplayButtons } from './display-buttons'
+import { BALL_COLORS, BOWLING_FIT, BOWLING_GLYPHS, BOWLING_SCREEN, PORTRAIT_FIT, isPortrait, type Navigate, type Scene } from './scene'
 import { Stage, h, setText, setVisible } from './stage'
 
 /** 觸控版的說明（鍵盤版的在 core/game.ts 的 HELP） */
@@ -34,13 +41,14 @@ const TOUCH_HELP: Record<Phase, string> = {
   result: '點畫面再丟一球',
 }
 
-/** 這個畫面會用到的按鍵 */
-const KEYS = ['left', 'right', 'space', 'enter', 'esc', 'backspace', 'tab', 'c', 'q']
+/** 這個畫面會用到的按鍵（C、G、V 畫面設定在 main.ts）；up、down 是選單裡選項目用的 */
+const KEYS = ['left', 'right', 'up', 'down', 'space', 'enter', 'esc', 'backspace', 'tab', 'q']
 
 type Layout = 'overlay' | 'portrait'
 
 /** 換球的提示框顯示幾秒（之後淡掉） */
 const TOAST_TIME = 1.4
+const THINK_BUDGET = 4 // 出手後每一格最多花幾毫秒算球瓶區（見 Game.think()；60 fps 一格 16.7 ms）
 
 /**
  * 拖多少像素算一步：站位一片板、方向 0.1 度。
@@ -63,6 +71,7 @@ export class GameScene implements Scene {
   readonly root: HTMLElement
   private game: Game
   private match: TenPin | null // 一般比賽才有
+  private settled: ShotResult | null = null // 一般比賽：已經用 TenPin.settle() 修正過的那一球
   private sheet: HTMLElement | null = null
   private cells: SheetCell[] = []
   private sheetOf: { history: readonly unknown[]; n: number } | null = null // 記分表現在畫的是哪一份 history
@@ -70,6 +79,8 @@ export class GameScene implements Scene {
   private toastType = -1 // 提示框上寫的是哪一種球（跟 game.typeI 不一樣就是剛換過）
   private toastUntil = 0 // 提示框顯示到什麼時候（秒）
   private popupOpen = false
+  private popupItems: { el: HTMLElement; act: () => void }[] = [] // 選單裡的項目（照畫面上的順序），用鍵盤選
+  private popupSel = 0 // 用鍵盤選到第幾個
   private restartArmed = false // 「重新開始這一局」按過一次了（要按兩次，免得不小心整局就沒了）
   private stage: Stage
   private fr: Frame | null = null
@@ -78,6 +89,7 @@ export class GameScene implements Scene {
   private meterDirty = true
   private ro: ResizeObserver
   private offMode: () => void
+  private display = new DisplayButtons()
 
   private el = {
     info: h('div', { class: 'info' }),
@@ -104,13 +116,12 @@ export class GameScene implements Scene {
     help: h('div', { class: 'help line' }),
     back: h('button', { class: 'btn corner corner-l touch-only' }, '返回'),
     ballBtn: h('button', { class: 'btn corner corner-r touch-only' }, '換球'),
-    menuBtn: h('button', { class: 'btn small', 'aria-haspopup': 'dialog' }, '選單'),
+    menuBtn: h('button', { class: 'btn small', 'aria-haspopup': 'dialog' }, '選單', h('span', { class: 'key key-only' }, 'Esc')),
     // 選單彈窗
     popup: h('div', { class: 'popup' }),
-    toneItem: h('button', { class: 'btn' }),
     fullItem: h('button', { class: 'btn' }),
     restartItem: h('button', { class: 'btn' }),
-    homeItem: h('button', { class: 'btn' }, '回主選單'),
+    homeItem: h('button', { class: 'btn' }, '回主選單', h('span', { class: 'key key-only' }, 'Q')),
     closeItem: h('button', { class: 'btn' }, '回到遊戲'),
   }
 
@@ -118,16 +129,25 @@ export class GameScene implements Scene {
     this.match = mode === 'match' ? new TenPin() : null
     this.game = new Game(new PyRandom(SEED), this.match ?? new FreePlay())
     this.title = this.game.rules.name
-    this.stage = new Stage(BOWLING_GLYPHS, () => BOWLING_FIT)
+    this.stage = new Stage(BOWLING_GLYPHS, () => BOWLING_FIT, BOWLING_SCREEN)
     const e = this.el
     e.meter.append(h('div', { class: 'meter-title' }, '力道'), e.meterBody, e.meterPct, e.meterSpeed, e.meterLast)
     e.result.append(e.resultTitle, e.resultPins, e.resultExtra)
     e.toast.append(e.toastHead, e.toastName, h('div', { class: 'toast-list' }, ...this.toastItems), e.toastNote)
+    const d = this.display
     const panel = h('div', { class: 'popup-panel', role: 'dialog', 'aria-label': '選單' },
-      h('div', { class: 'popup-title' }, '選單'), e.toneItem)
-    if (document.fullscreenEnabled) panel.append(e.fullItem) // iPhone 的 Safari 不能全螢幕（要「加入主畫面」）
-    if (this.match) panel.append(e.restartItem)
-    panel.append(e.homeItem, e.closeItem)
+      h('div', { class: 'popup-title' }, '選單'), d.look, h('div', { class: 'popup-row' }, d.glow, ...(d.crt ? [d.crt] : [])))
+    const full = (): void => {
+      if (document.fullscreenElement) void document.exitFullscreen()
+      else void document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {})
+      this.closePopup()
+    }
+    const items = [...d.items]
+    if (document.fullscreenEnabled) items.push({ el: e.fullItem, act: full }) // iPhone 的 Safari 不能全螢幕（要「加入主畫面」）
+    if (this.match) items.push({ el: e.restartItem, act: () => this.restart() })
+    items.push({ el: e.homeItem, act: () => this.nav('#/') }, { el: e.closeItem, act: () => this.closePopup() })
+    this.popupItems = items
+    panel.append(...items.slice(d.items.length).map((it) => it.el), h('div', { class: 'popup-hint key-only' }, '↑↓ 選擇　Enter 確定　Esc 關掉'))
     e.popup.append(panel)
     e.info.append(e.steps, e.ball, e.aim, e.shot)
     e.statusBox.append(e.status, e.menuBtn)
@@ -148,20 +168,12 @@ export class GameScene implements Scene {
     this.root.append(e.popup)
 
     const press = (key: string) => (when: number): void => this.press(key, when)
-    bindButton(e.back, press('esc'))
+    bindButton(e.back, press('backspace'))
     bindButton(e.ballBtn, press('tab'))
     bindButton(e.menuBtn, (when) => this.openPopup(when))
-    bindButton(e.toneItem, (when) => {
-      this.press('c', when)
-      this.closePopup()
-    })
     // 全螢幕要等手指放開（click）才能要求，瀏覽器規定的；所以不用 bindButton
     e.fullItem.tabIndex = -1
-    e.fullItem.addEventListener('click', () => {
-      if (document.fullscreenElement) void document.exitFullscreen()
-      else void document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {})
-      this.closePopup()
-    })
+    e.fullItem.addEventListener('click', full)
     bindButton(e.restartItem, () => this.restart())
     bindButton(e.homeItem, () => this.nav('#/'))
     bindButton(e.closeItem, () => this.closePopup())
@@ -188,15 +200,37 @@ export class GameScene implements Scene {
       g.history = [] // 打完 10 格了，再來一局：清掉記錄就從第 1 格開始（站位、方向、球種照舊）
     }
     g.handle(key, when)
-    if (this.match && before === 'power' && g.phase === 'rolling') this.match.settle(g.result!, g.history)
+    this.settle()
     if (g.done) this.nav('#/')
+  }
+
+  /**
+   * 一般比賽：一球算完、還沒進到 history 之前，修正它算不算全倒（見 TenPin.settle()）。
+   * 出手後球瓶區是分好幾格算的（Game.think()），result 要過幾格才有，所以每次可能算完的地方都檢查一次。
+   */
+  private settle(): void {
+    const g = this.game
+    if (this.match && g.phase === 'rolling' && g.result !== null && g.result !== this.settled) {
+      this.match.settle(g.result, g.history)
+      this.settled = g.result
+    }
   }
 
   key(name: string, when: number, repeat: boolean): boolean {
     if (!KEYS.includes(name)) return false
     if (this.popupOpen) {
-      if (name === 'esc' || name === 'backspace') this.closePopup()
-      return true // 選單開著的時候，不要操作到後面的遊戲
+      // 選單開著的時候，不要操作到後面的遊戲
+      if (name === 'up' || name === 'left') this.selectItem(this.popupSel - 1)
+      else if (name === 'down' || name === 'right' || name === 'tab') this.selectItem(this.popupSel + 1)
+      else if (repeat) return true
+      else if (name === 'space' || name === 'enter') this.popupItems[this.popupSel].act()
+      else if (name === 'esc' || name === 'backspace') this.closePopup()
+      else if (name === 'q') this.nav('#/')
+      return true
+    }
+    if (name === 'esc') {
+      if (!repeat) this.openPopup(when)
+      return true
     }
     // 按住不放：方向鍵可以一直移動；其他鍵只算一次（免得按住空白鍵就連續出手）
     if (!repeat || name === 'left' || name === 'right') this.press(name, when)
@@ -206,14 +240,20 @@ export class GameScene implements Scene {
   // ── 選單彈窗 ──
   private openPopup(when: number): void {
     const e = this.el
-    if (this.game.phase === 'power') this.press('esc', when) // 力道表在跑的話先退回「方向」，不然選單開著表還在跑
+    if (this.game.phase === 'power') this.press('backspace', when) // 力道表在跑的話先退回「方向」，不然選單開著表還在跑
     this.popupOpen = true
     this.restartArmed = false
-    setText(e.toneItem, `灰階：${this.game.tone ? '開' : '關'}`)
-    e.toneItem.setAttribute('aria-pressed', String(this.game.tone))
+    this.selectItem(0)
     setText(e.fullItem, document.fullscreenElement ? '離開全螢幕' : '全螢幕')
     setText(e.restartItem, '重新開始這一局')
     e.popup.classList.add('open')
+  }
+
+  /** 用鍵盤選選單裡的第 i 個（頭尾相接）；選到的框起來（只有用鍵盤時看得到） */
+  private selectItem(i: number): void {
+    const n = this.popupItems.length
+    this.popupSel = ((i % n) + n) % n
+    this.popupItems.forEach((it, k) => it.el.classList.toggle('sel', k === this.popupSel))
   }
 
   private closePopup(): void {
@@ -264,10 +304,15 @@ export class GameScene implements Scene {
     }
     if (this.fr === null) return
     this.fitMeter()
+    this.game.think(performance.now() + THINK_BUDGET)
+    this.settle()
     this.game.update(now)
+    this.settle()
+    this.game.tone = display.look !== 'mono'
+    this.stage.screen.setColor(MAT.BALL, BALL_COLORS[this.game.ballType.key])
     const grid = this.game.frame(this.fr, now)
     if (this.match && spareBanner(this.game, now)) putBanner(grid, 'SPARE', this.game.bannerRow(this.fr.H))
-    this.stage.screen.draw(grid)
+    this.stage.draw(grid)
     this.updateHud(now)
     if (this.match) this.updateSheet()
   }
@@ -315,7 +360,7 @@ export class GameScene implements Scene {
     e.ball.classList.toggle('flash', toast)
     const over = this.match?.over(g.history) ?? false // 一般比賽打完 10 格了（看最後一球的結果時）
     const next = over ? '再來一局' : '丟下一球'
-    if (this.match && phase === 'result') setText(e.help, keyboard ? `空白鍵 ${next}　Q 回選單` : `點畫面${next}`)
+    if (this.match && phase === 'result') setText(e.help, keyboard ? `空白鍵 ${next}　Esc 選單` : `點畫面${next}`)
     else setText(e.help, keyboard ? HELP[phase] : TOUCH_HELP[phase])
 
     // 直式畫面窄，滾球、看結果時力道表會擋住右邊的瓶，所以只在抓力道時顯示（出手的球速左上角有寫）
@@ -354,5 +399,6 @@ export class GameScene implements Scene {
     this.stage.destroy()
     this.ro.disconnect()
     this.offMode()
+    this.display.destroy()
   }
 }

@@ -11,6 +11,8 @@
  */
 import './style.css'
 import { eventTime, initInputMode, keyName } from './platform/input'
+import { cycleLook, toggleCrt, toggleGlow } from './platform/settings'
+import { getWebGL } from './platform/webgl'
 import { DemoScene } from './ui/demo-scene'
 import { GameScene } from './ui/game-scene'
 import { MenuScene } from './ui/menu-scene'
@@ -43,10 +45,19 @@ initInputMode()
 addEventListener('hashchange', route)
 route()
 
+/** 畫面設定的鍵，每個畫面都一樣（畫面自己沒用掉才算）：C 彩色／灰階／單色、G 光暈、V CRT 濾鏡 */
+function displayKey(name: string): boolean {
+  if (name === 'c') cycleLook()
+  else if (name === 'g') toggleGlow()
+  else if (name === 'v' && getWebGL()) toggleCrt()
+  else return false
+  return true
+}
+
 addEventListener('keydown', (e) => {
   const name = keyName(e)
   if (name === null || scene === null) return
-  if (scene.key(name, eventTime(e), e.repeat)) e.preventDefault()
+  if (scene.key(name, eventTime(e), e.repeat) || (!e.repeat && displayKey(name))) e.preventDefault()
 })
 
 // iOS Safari：擋掉雙指縮放、長按選單，免得玩到一半畫面被放大

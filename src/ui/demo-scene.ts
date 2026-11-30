@@ -1,10 +1,15 @@
-/** 自動示範：一直播放隨機的全倒球。C 切換灰階，Q / Esc 回選單。 */
-import { DemoShot, SEED, TONE, searchShot } from '../core/demo'
+/**
+ * 自動示範：一直播放隨機的全倒球。Q / Esc 回選單。
+ * 畫面設定（C 彩色／灰階／單色、G 光暈、V CRT 濾鏡）在 main.ts 統一處理；觸控的按鈕只換畫面，其他的在主選單。
+ */
+import { DemoShot, SEED, searchShot } from '../core/demo'
 import { finish } from '../core/physics'
 import { PyRandom } from '../core/py'
-import { Frame } from '../core/render'
+import { Frame, MAT } from '../core/render'
 import { bindButton, inputMode } from '../platform/input'
-import { BOWLING_FIT, BOWLING_GLYPHS, isPortrait, type Navigate, type Scene } from './scene'
+import { LOOK_NAME, cycleLook, display } from '../platform/settings'
+import { getWebGL } from '../platform/webgl'
+import { BALL_COLORS, BOWLING_FIT, BOWLING_GLYPHS, BOWLING_SCREEN, isPortrait, type Navigate, type Scene } from './scene'
 import { Stage, h, setText } from './stage'
 
 const BUDGET = 4 // 每一格最多花幾毫秒算下一球（60 fps 一格 16.7 ms，畫面本身約 3～4 ms）
@@ -19,32 +24,29 @@ export class DemoScene implements Scene {
   private next: Generator<void, DemoShot> // 下一球：播這一球的時候，用每一格剩下的時間慢慢算
   private ready: DemoShot | null = null // 下一球算好了
   private start: number | null = null
-  private tone = TONE
   private info = h('div', { class: 'line' })
   private help = h('div', { class: 'help line' })
-  private toneBtn = h('button', { class: 'btn small touch-only' }, '灰階')
+  private lookBtn = h('button', { class: 'btn small touch-only' })
 
   constructor(private nav: Navigate) {
     this.shot = finish(searchShot(this.rng)) // 第一球直接算完：剛切換過來，多等幾十毫秒看不出來
     this.next = searchShot(this.rng)
-    this.stage = new Stage(BOWLING_GLYPHS, () => BOWLING_FIT)
+    this.stage = new Stage(BOWLING_GLYPHS, () => BOWLING_FIT, BOWLING_SCREEN)
     const menu = h('button', { class: 'btn small' }, '選單')
     this.root = h('div', { class: 'scene scene-demo' },
       this.stage.el,
       h('div', { class: 'info bottom' }, this.info),
-      h('div', { class: 'status' }, this.toneBtn, menu),
+      h('div', { class: 'status' }, this.lookBtn, menu),
       this.help,
     )
-    bindButton(this.toneBtn, () => (this.tone = !this.tone))
+    bindButton(this.lookBtn, cycleLook)
     bindButton(menu, () => this.nav('#/'))
     this.root.addEventListener('contextmenu', (ev) => ev.preventDefault())
   }
 
-  key(name: string, _when: number, repeat: boolean): boolean {
-    if (name === 'q' || name === 'esc') this.nav('#/')
-    else if (name === 'c') {
-      if (!repeat) this.tone = !this.tone
-    } else return false
+  key(name: string): boolean {
+    if (name !== 'q' && name !== 'esc') return false
+    this.nav('#/')
     return true
   }
 
@@ -69,10 +71,11 @@ export class DemoScene implements Scene {
       this.start = now
       T = 0
     }
-    this.stage.screen.draw(this.shot.frame(this.fr, T, this.tone))
+    this.stage.screen.setColor(MAT.BALL, BALL_COLORS[this.shot.ballType.key])
+    this.stage.draw(this.shot.frame(this.fr, T, display.look !== 'mono'))
     setText(this.info, this.shot.hudText(T))
-    setText(this.help, inputMode() === 'keyboard' ? 'C 灰階　Q／Esc 回選單' : null)
-    this.toneBtn.setAttribute('aria-pressed', String(this.tone))
+    setText(this.help, inputMode() === 'keyboard' ? `C 畫面　G 光暈${getWebGL() ? '　V CRT 濾鏡' : ''}　Q／Esc 回選單` : null)
+    setText(this.lookBtn, LOOK_NAME[display.look])
     this.think()
   }
 

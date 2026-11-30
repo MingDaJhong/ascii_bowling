@@ -1,16 +1,68 @@
 /**
  * 把字元畫面（Grid）畫到 <canvas> 上，取代終端機。
  *
+ * 能用 WebGL2 的話，實際上是 platform/webgl.ts 用 shader 畫的：這裡只準備字元圖集、每格要畫哪個字（pack()）。
+ * 下面的 Canvas 2D 畫法（draw()）是沒有 WebGL2 時的備用，兩種畫出來一樣。
+ *
  * - 每一格是 1 : 2 的長方形（跟終端機的字一樣瘦長，ASPECT = 2），格子大小對齊實體像素，字才不會糊。
  * - 字先畫進一張「字元圖集」（每個字 × 每種灰階各一格），之後每一格只要從圖集複製一塊（drawImage），
  *   比每格 fillText 快很多。
  * - 灰階用終端機 256 色裡的灰階（232~255），跟終端機版看起來一樣。
+ *
+ * 網頁版多的三件事（顏色、光暈可以關掉，關掉就跟終端機版一樣）：
+ * - 顏色：render.ts 會說每一格畫的是什麼（Grid.mat），照 PALETTE 上色。字還是照灰階畫，再把一張
+ *   「每格一個像素」的顏色圖放大、用 multiply 疊上去：黑底乘什麼都還是黑的，字就變成那個顏色。
+ *   每格只要寫一個像素，整張畫面只多一次 drawImage。
+ * - 光暈：每一格發出多少光（字的墨水量 × 亮度，只算比 GLOW.threshold 亮的部分）算成另一張每格一個像素的圖，
+ *   模糊之後放大、用 lighter 加上去。用格子算、不拿畫好的像素去模糊：很便宜，細細的筆畫也不會因為縮小取樣而一閃一閃。
+ * - 字型校正：每次重建圖集都量一次每個字實際的墨水量（字型、格子大小不同，墨水量就不同）。
+ *   亮度字元照量到的墨水量重新排序（fitRamp）；灰階模式再補每個字的亮度，讓「墨水量 × 灰階」等於
+ *   render.ts 照 Menlo 算好的亮度，換了字型也不會忽明忽暗。描邊字元、大字照字面畫，不換。
  */
-import { ASPECT, GRAY_CODES, type Grid } from '../core/render'
+import { ASPECT, GRAY_CODES, LITERAL, MAT, MAT_COUNT, type Grid } from '../core/render'
+import { boxBlur, fitRamp, type RampFit } from './calibrate'
 
 export const BG = '#000000' // 背景色（終端機的黑底）
 export const DEFAULT_FG = 'rgb(229, 229, 229)' // 「預設顏色」的字（單色模式、疊上去的大字）
+const DEFAULT_GRAY = 229
 export const FONT_FAMILY = 'Menlo, "SF Mono", Monaco, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Roboto Mono", monospace'
+
+export type RGB = readonly [number, number, number]
+
+/**
+ * 每種東西的顏色（乘在灰階的字上，所以 255 = 不變暗）。
+ * 木頭的球道是暖色、溝槽和擋板偏冷，瓶頸的紅線是紅的，大字用亮色；球的顏色由畫面依球種另外設定（setColor）。
+ */
+const PALETTE: Record<keyof typeof MAT, RGB> = {
+  NONE: [255, 255, 255],
+  DARK: [255, 255, 255],
+  APPROACH: [235, 188, 138],
+  LANE: [255, 204, 148],
+  DECK: [255, 214, 168],
+  GUTTER: [172, 188, 214],
+  SIDE: [212, 172, 132],
+  MASK: [150, 166, 222],
+  LIGHT: [255, 236, 190],
+  KICK: [182, 188, 210],
+  BALL: [96, 160, 255],
+  PIN: [255, 252, 246],
+  STRIPE: [255, 70, 62],
+  OIL: [196, 228, 255],
+  GUIDE: [110, 255, 170],
+  TEXT: [255, 255, 255],
+  STRIKE: [255, 206, 60],
+  SPARE: [80, 214, 255],
+  GUTTER_WORD: [255, 96, 80],
+}
+
+/** 光暈：比 threshold 亮的部分才發光；模糊的半徑以格為單位（格子是 1 : 2，直的半徑一半，看起來才是圓的） */
+const GLOW = { threshold: 0.3, gain: 0.75, rx: 2, ry: 1, passes: 2 }
+
+/** 這一格要怎麼畫（每一格都會讀，由畫面依設定給） */
+export interface Look {
+  color: boolean
+  glow: boolean
+}
 
 /** 格子大小怎麼決定 */
 export interface FitOptions {
@@ -20,20 +72,47 @@ export interface FitOptions {
   fixed?: { cols: number; rows: number } // 固定的格數（例如波紋固定 60 × 20），只縮放
 }
 
+export interface ScreenOptions {
+  /** 由暗到亮的亮度字元（第一個是空白）：字型校正會照實際的墨水量重新排序 */
+  ramp?: string
+  /** ramp 原本假設的墨水量（render.ts 的 INK）：灰階模式的亮度是照它算的，校正時補回來 */
+  ink?: readonly number[]
+  /** 沒說是什麼東西的格子（MAT.NONE，例如波紋）用什麼顏色 */
+  tint?: RGB
+}
+
 // 色碼 → 圖集裡的第幾列：232~255 → 0~23、231（全白）→ 24、-1（預設顏色）→ 25
 const TONE_ROW = new Int8Array(257).fill(25)
 GRAY_CODES.forEach(([, code], k) => (TONE_ROW[code + 1] = k))
-const COLORS = [...GRAY_CODES.map(([g]) => `rgb(${g}, ${g}, ${g})`), DEFAULT_FG]
-const DEFAULT_ROW = 25
+const GRAYS = [...GRAY_CODES.map(([g]) => g), DEFAULT_GRAY]
+const ROWS = GRAYS.length
+const DEFAULT_ROW = ROWS - 1
+const gray = (g: number): string => `rgb(${g}, ${g}, ${g})`
 
 export class AsciiScreen {
   readonly canvas: HTMLCanvasElement
   private ctx: CanvasRenderingContext2D
   private atlas: HTMLCanvasElement
-  private glyphCol = new Int16Array(128).fill(-1) // ASCII 字元 → 圖集裡的第幾欄
-  private glyphs: string
+  private glyphs: string // 圖集前面的欄：每個字照字面畫
+  private ramp: string
+  private ink: readonly number[] | undefined
+  private colLit = new Int16Array(128).fill(-1) // ASCII 字元 → 圖集裡的第幾欄（照字面）
+  private colRamp = new Int16Array(128).fill(-1) // 亮度字元 → 圖集裡的第幾欄（校正過的）
+  private light = new Float32Array(0) // 圖集每一格發出多少光（墨水量 × 亮度，最濃的字全白 = 1）
+  private pal = new Uint8Array(MAT_COUNT * 3) // 每種東西的顏色
   private fontCss = ''
   private baseline = 0 // 字的基線在格子裡的高度（實體像素）
+  // 顏色、光暈用的「每格一個像素」的圖
+  private tintCanvas: HTMLCanvasElement | null = null
+  private tintImg: ImageData | null = null
+  private glowCanvas: HTMLCanvasElement | null = null
+  private glowImg: ImageData | null = null
+  private glowRGB: Float32Array[] = []
+  private glowTmp = new Float32Array(0)
+  /** 最近一次字型校正的結果（除錯用：第 k 級亮度畫哪個字、墨水量、補了多少亮度） */
+  calibration: RampFit | null = null
+  /** 圖集重建一次就加 1（WebGL 看到變了才重新上傳） */
+  atlasVersion = 0
   cols = 0
   rows = 0
   cw = 0 // 一格的寬、高（實體像素）
@@ -43,11 +122,22 @@ export class AsciiScreen {
   cssCellH = 0
 
   /** glyphs：會用到的字（預先畫進圖集）；其他字會慢慢用 fillText 畫 */
-  constructor(canvas: HTMLCanvasElement, glyphs: string) {
+  constructor(canvas: HTMLCanvasElement, glyphs: string, opt: ScreenOptions = {}) {
     this.canvas = canvas
     this.ctx = canvas.getContext('2d', { alpha: false })!
     this.atlas = document.createElement('canvas')
-    this.glyphs = [...new Set(glyphs.replace(/ /g, ''))].join('')
+    this.ramp = opt.ramp ?? ''
+    this.ink = opt.ink
+    this.glyphs = [...new Set((glyphs + this.ramp).replace(/ /g, ''))].join('')
+    for (const [name, rgb] of Object.entries(PALETTE)) this.setColor(MAT[name as keyof typeof MAT], rgb)
+    if (opt.tint) this.setColor(MAT.NONE, opt.tint)
+  }
+
+  /** 改某一種東西的顏色（例如球的顏色跟著球種變） */
+  setColor(m: number, [r, g, b]: RGB): void {
+    this.pal[m * 3] = r
+    this.pal[m * 3 + 1] = g
+    this.pal[m * 3 + 2] = b
   }
 
   /** 依可用的空間（CSS 像素）決定格數和格子大小。格數或大小有變就回傳 true（要重建 Frame）。 */
@@ -77,9 +167,33 @@ export class AsciiScreen {
     return true
   }
 
-  /** 把每個字 × 每種顏色先畫好 */
+  /** 量每個字的墨水量（格子裡被字蓋住的比例） */
+  private measure(): Map<string, number> {
+    const { cw, ch, glyphs } = this
+    const probe = document.createElement('canvas')
+    probe.width = Math.max(1, glyphs.length) * cw
+    probe.height = ch
+    const p = probe.getContext('2d', { willReadFrequently: true })!
+    p.font = this.fontCss
+    p.textAlign = 'center'
+    p.textBaseline = 'alphabetic'
+    p.fillStyle = '#fff'
+    for (let k = 0; k < glyphs.length; k++) p.fillText(glyphs[k], k * cw + cw / 2, this.baseline)
+    const data = p.getImageData(0, 0, probe.width, ch).data
+    const out = new Map<string, number>()
+    for (let k = 0; k < glyphs.length; k++) {
+      let sum = 0
+      for (let y = 0; y < ch; y++) {
+        for (let x = k * cw, row = y * probe.width; x < (k + 1) * cw; x++) sum += data[4 * (row + x) + 3]
+      }
+      out.set(glyphs[k], sum / 255 / (cw * ch))
+    }
+    return out
+  }
+
+  /** 把每個字 × 每種灰階先畫好：前面是照字面的字，後面是校正過的亮度字元（第 k 欄是第 k 級亮度） */
   private buildAtlas(): void {
-    const { cw, ch } = this
+    const { cw, ch, glyphs, ramp } = this
     const probe = this.ctx
     probe.font = `100px ${FONT_FAMILY}`
     const m = probe.measureText('M')
@@ -89,43 +203,159 @@ export class AsciiScreen {
     const mm = probe.measureText('M')
     const asc = mm.fontBoundingBoxAscent ?? size * 0.8
     const desc = mm.fontBoundingBoxDescent ?? size * 0.2
-    const baseline = (ch - (asc + desc)) / 2 + asc // 一行字的上下置中（_ 在格子底部、- 在中間，跟終端機一樣）
+    this.baseline = (ch - (asc + desc)) / 2 + asc // 一行字的上下置中（_ 在格子底部、- 在中間，跟終端機一樣）
 
+    // 字型校正
+    const cov = this.measure()
+    const fit = ramp ? fitRamp(ramp, (c) => cov.get(c) ?? 0, this.ink) : null
+    this.calibration = fit
+    const top = (ramp ? Math.max(...Array.from(ramp, (c) => cov.get(c) ?? 0)) : Math.max(...cov.values())) || 1
+
+    const G = glyphs.length
+    const R = fit ? fit.shown.length : 0
     const atlas = this.atlas
-    atlas.width = Math.max(1, this.glyphs.length) * cw
-    atlas.height = COLORS.length * ch
+    atlas.width = Math.max(1, G + R) * cw
+    atlas.height = ROWS * ch
     const a = atlas.getContext('2d')!
     a.clearRect(0, 0, atlas.width, atlas.height)
     a.font = this.fontCss
     a.textAlign = 'center'
     a.textBaseline = 'alphabetic'
-    this.glyphCol.fill(-1)
-    COLORS.forEach((color, row) => {
-      a.fillStyle = color
-      for (let k = 0; k < this.glyphs.length; k++) a.fillText(this.glyphs[k], k * cw + cw / 2, row * ch + baseline)
-    })
-    for (let k = 0; k < this.glyphs.length; k++) {
-      const code = this.glyphs.charCodeAt(k)
-      if (code < 128) this.glyphCol[code] = k
+    this.light = new Float32Array((G + R) * ROWS)
+    const draw = (col: number, c: string, row: number, g: number): void => {
+      a.fillStyle = gray(g)
+      a.fillText(c, col * cw + cw / 2, row * ch + this.baseline)
+      this.light[col * ROWS + row] = ((cov.get(c) ?? 0) / top) * (g / 255)
     }
-    this.baseline = baseline
+    for (let row = 0; row < ROWS; row++) {
+      for (let k = 0; k < G; k++) draw(k, glyphs[k], row, GRAYS[row])
+      for (let k = 1; k < R; k++) {
+        // 灰階模式補亮度；單色模式（預設顏色那一列）不補，單色就是單色
+        const g = row === DEFAULT_ROW ? GRAYS[row] : Math.min(255, Math.round(GRAYS[row] * fit!.gain[k]))
+        draw(G + k, fit!.shown[k], row, g)
+      }
+    }
+    this.colLit.fill(-1)
+    for (let k = 0; k < G; k++) {
+      const code = glyphs.charCodeAt(k)
+      if (code < 128) this.colLit[code] = k
+    }
+    this.colRamp.set(this.colLit)
+    for (let k = 1; k < R; k++) {
+      const code = ramp.charCodeAt(k)
+      if (code < 128) this.colRamp[code] = G + k
+    }
+    this.atlasVersion++
   }
 
-  draw(grid: Grid): void {
-    const { ctx, cw, ch, atlas } = this
-    const { W, H, chars, tone } = grid
+  /** 字元圖集：每個字 × 每種灰階一格，大小是 (欄數 × cw) × (26 × ch)，透明底 */
+  get atlasCanvas(): HTMLCanvasElement {
+    return this.atlas
+  }
+
+  /** 每種東西的顏色（MAT 順序，每個 RGB 三個 byte） */
+  get palette(): Uint8Array {
+    return this.pal
+  }
+
+  /**
+   * WebGL 用：每一格（RGBA 四個 byte）r = 畫圖集的第幾欄（255 = 不畫）、g = 第幾列（灰階）、b = 是什麼東西（MAT）。
+   * glow 不是 null 的話，再算好模糊過的光暈（每格 RGBA）。字、灰階、光暈都跟 draw() 一樣算，畫出來才會一樣。
+   */
+  pack(grid: Grid, look: Look, cells: Uint8Array, glow: Uint8ClampedArray | null): void {
+    const { colLit, colRamp, light } = this
+    const { W, H, chars, tone, mat } = grid
+    if (glow) this.planes(W * H)
+    for (let idx = 0, n = W * H; idx < n; idx++) {
+      const c = chars[idx]
+      const m = mat[idx]
+      const row = tone ? TONE_ROW[tone[idx] + 1] : DEFAULT_ROW
+      const col = c !== 32 && c !== 0 && c < 128 ? (m & LITERAL ? colLit : colRamp)[c] : -1
+      const q = 4 * idx
+      cells[q] = col >= 0 ? col : 255
+      cells[q + 1] = row
+      cells[q + 2] = m & 0x7f
+      if (glow) this.glowSource(idx, col >= 0 ? light[col * ROWS + row] : 0, m, look.color)
+    }
+    if (glow) this.blurGlow(W, H, glow)
+  }
+
+  /** 光暈的來源：這一格比 threshold 亮多少，顏色跟著字的顏色（灰階、單色就是白光） */
+  private glowSource(idx: number, light: number, m: number, color: boolean): void {
+    const [gr, gg, gb] = this.glowRGB
+    const L = (light - GLOW.threshold) / (1 - GLOW.threshold)
+    if (L <= 0) {
+      gr[idx] = gg[idx] = gb[idx] = 0
+    } else if (color) {
+      const p = (m & 0x7f) * 3
+      gr[idx] = (L * this.pal[p]) / 255
+      gg[idx] = (L * this.pal[p + 1]) / 255
+      gb[idx] = (L * this.pal[p + 2]) / 255
+    } else gr[idx] = gg[idx] = gb[idx] = L
+  }
+
+  /** 光暈模糊之後寫進 out（每格 RGBA，A 不動） */
+  private blurGlow(W: number, H: number, out: Uint8ClampedArray): void {
+    const k = 255 * GLOW.gain
+    this.glowRGB.forEach((plane, c) => {
+      boxBlur(plane, this.glowTmp, W, H, GLOW.rx, GLOW.ry, GLOW.passes)
+      for (let idx = 0; idx < W * H; idx++) out[4 * idx + c] = plane[idx] * k
+    })
+  }
+
+  private planes(n: number): void {
+    if (this.glowTmp.length === n) return
+    this.glowRGB = [new Float32Array(n), new Float32Array(n), new Float32Array(n)]
+    this.glowTmp = new Float32Array(n)
+  }
+
+  /** 顏色、光暈用的小圖（每格一個像素），格數變了才重建 */
+  private buffers(W: number, H: number): void {
+    if (this.tintImg && this.tintImg.width === W && this.tintImg.height === H) return
+    const make = (): [HTMLCanvasElement, ImageData] => {
+      const c = document.createElement('canvas')
+      c.width = W
+      c.height = H
+      const img = new ImageData(W, H)
+      for (let q = 3; q < img.data.length; q += 4) img.data[q] = 255
+      return [c, img]
+    }
+    ;[this.tintCanvas, this.tintImg] = make()
+    ;[this.glowCanvas, this.glowImg] = make()
+    this.planes(W * H)
+  }
+
+  /** Canvas 2D 的畫法（沒有 WebGL2 時用）：每一格從圖集複製一塊，再疊上顏色、光暈 */
+  draw(grid: Grid, look: Look = { color: false, glow: false }): void {
+    const { ctx, cw, ch, atlas, colLit, colRamp, light, pal } = this
+    const { W, H, chars, tone, mat } = grid
     ctx.fillStyle = BG
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height)
+    if (look.color || look.glow) this.buffers(W, H)
+    const tint = look.color ? this.tintImg!.data : null
+    const glow = look.glow
     let slow: [number, number, string, number][] | null = null
     for (let j = 0; j < H; j++) {
       const y = j * ch
       for (let i = 0, idx = j * W; i < W; i++, idx++) {
+        const m = mat[idx]
+        const p = (m & 0x7f) * 3
+        if (tint) {
+          tint[4 * idx] = pal[p]
+          tint[4 * idx + 1] = pal[p + 1]
+          tint[4 * idx + 2] = pal[p + 2]
+        }
         const c = chars[idx]
-        if (c === 32 || c === 0) continue
-        const row = tone ? TONE_ROW[tone[idx] + 1] : DEFAULT_ROW
-        const col = c < 128 ? this.glyphCol[c] : -1
-        if (col >= 0) ctx.drawImage(atlas, col * cw, row * ch, cw, ch, i * cw, y, cw, ch)
-        else (slow ??= []).push([i, j, String.fromCharCode(c), row])
+        let L = 0
+        if (c !== 32 && c !== 0) {
+          const row = tone ? TONE_ROW[tone[idx] + 1] : DEFAULT_ROW
+          const col = c < 128 ? (m & LITERAL ? colLit : colRamp)[c] : -1
+          if (col >= 0) {
+            ctx.drawImage(atlas, col * cw, row * ch, cw, ch, i * cw, y, cw, ch)
+            L = light[col * ROWS + row]
+          } else (slow ??= []).push([i, j, String.fromCharCode(c), row])
+        }
+        if (glow) this.glowSource(idx, L, m, tint !== null)
       }
     }
     if (slow) {
@@ -134,9 +364,26 @@ export class AsciiScreen {
       ctx.textAlign = 'left'
       ctx.textBaseline = 'alphabetic'
       for (const [i, j, s, row] of slow) {
-        ctx.fillStyle = COLORS[row]
+        ctx.fillStyle = gray(GRAYS[row])
         ctx.fillText(s, i * cw, j * ch + this.baseline)
       }
+    }
+    if (tint) {
+      // 上色：每格一個像素的顏色圖放大（不要內插，格子邊界才不會糊）、乘上去
+      this.tintCanvas!.getContext('2d')!.putImageData(this.tintImg!, 0, 0)
+      ctx.globalCompositeOperation = 'multiply'
+      ctx.imageSmoothingEnabled = false
+      ctx.drawImage(this.tintCanvas!, 0, 0, W, H, 0, 0, W * cw, H * ch)
+      ctx.globalCompositeOperation = 'source-over'
+    }
+    if (glow) {
+      // 光暈：模糊之後放大（要內插，才是柔和的一片）、加上去
+      this.blurGlow(W, H, this.glowImg!.data)
+      this.glowCanvas!.getContext('2d')!.putImageData(this.glowImg!, 0, 0)
+      ctx.globalCompositeOperation = 'lighter'
+      ctx.imageSmoothingEnabled = true
+      ctx.drawImage(this.glowCanvas!, 0, 0, W, H, 0, 0, W * cw, H * ch)
+      ctx.globalCompositeOperation = 'source-over'
     }
   }
 }

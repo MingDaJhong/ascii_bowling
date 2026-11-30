@@ -1372,7 +1372,7 @@ export const PLAY_SLICE = 24 // playSteps() 每算幾步停一下（大約零點
 
 /**
  * 跟 play() 一樣，只是每算 PLAY_SLICE 步就停一下（yield），畫面可以把一球的計算分散到好幾格，不會卡住
- * （見 ui/demo-scene.ts）。停下來的地方不影響結果：跑完跟 play() 一模一樣。
+ * （見 ui/demo-scene.ts、Game.think()）。停下來的地方不影響結果：跑完跟 play() 一模一樣。
  */
 export function* playSteps(start: Approach, oil: number, rng: Rng, standing: readonly number[] = ALL_PINS,
   giveUp: GiveUp | null = null, maxTime = 12.0): Generator<void, Recording | null> {

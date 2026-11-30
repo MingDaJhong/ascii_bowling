@@ -10,8 +10,9 @@
  * 字元只有 16 種濃淡，灰階補足中間的層次：漸層更平滑、暗的地方退到後面、亮的地方跳出來。
  * 木紋、球面花紋這些細節只改亮暗、不換字，所以不會變成一堆跳來跳去的雜訊。
  *
- * 跟 Python 版唯一不同的地方：Frame 多了 fitAspect。畫面比這個比例窄（例如手機直拿）時，
- * 改成以寬度決定視角，球道才不會被左右裁掉（Python 版固定垂直視角）。
+ * 跟 Python 版不同的地方（字元、灰階的輸出還是一樣）：
+ * - Frame 多了 fitAspect。畫面比這個比例窄（例如手機直拿）時，改成以寬度決定視角，球道才不會被左右裁掉（Python 版固定垂直視角）
+ * - Grid 多了 mat：每一格畫的是什麼東西（球道、球、瓶頸的紅線、大字…），網頁版用來上色、決定光暈
  */
 import type { Hole } from './balls'
 import type { Mat3, Pose } from './physics'
@@ -51,12 +52,43 @@ const STRIP_H = 0.05 // 遮板下緣那條燈有多高
 
 const sq = (x: number): number => x * x // Python 的 x ** 2（macOS 的 pow 平方剛好等於 x * x）
 
+/**
+ * 每一格畫的是什麼東西（Grid.mat）：網頁版用來上色、決定光暈（platform/screen.ts），Python 版沒有。
+ * 低 7 位元是種類；LITERAL 那一位表示這格的字是「照字面」的（描邊字元、疊上去的文字），
+ * 不是亮度字元，字型校正重排亮度字元時不能換掉它。
+ */
+export const MAT = {
+  NONE: 0, // 沒有特別指定（波紋、什麼都沒打到）
+  DARK: 1, // 球坑、後面的布幕
+  APPROACH: 2, // 犯規線前面的助走區
+  LANE: 3, // 球道
+  DECK: 4, // 球瓶區的地板
+  GUTTER: 5, // 溝槽
+  SIDE: 6, // 隔壁的球道
+  MASK: 7, // 球瓶區上方的遮板
+  LIGHT: 8, // 遮板下緣那條燈
+  KICK: 9, // 球瓶區兩側的擋板
+  BALL: 10,
+  PIN: 11,
+  STRIPE: 12, // 瓶頸的紅線
+  OIL: 13, // 球滑過留下的油痕
+  GUIDE: 14, // 瞄準線
+  TEXT: 15, // 疊上去的文字
+  STRIKE: 16, // 大字
+  SPARE: 17,
+  GUTTER_WORD: 18,
+} as const
+export const MAT_COUNT = 19
+export const LITERAL = 0x80
+
 /** 一格畫面：W × H 個字元，攤平成一維。 */
 export class Grid {
   /** 每一格的字元（UTF-16 碼）；0 = 寬字元的右半格 */
   chars: Uint16Array
   /** 每一格的灰階色碼（終端機 256 色：232~255 是灰階、231 是全白）；-1 = 預設顏色。單色模式是 null */
   tone: Int16Array | null
+  /** 每一格畫的是什麼東西（MAT，網頁版才有） */
+  mat: Uint8Array
 
   constructor(
     public W: number,
@@ -65,6 +97,7 @@ export class Grid {
   ) {
     this.chars = new Uint16Array(W * H).fill(32)
     this.tone = tone ? new Int16Array(W * H).fill(-1) : null
+    this.mat = new Uint8Array(W * H)
   }
 
   /** 每一列的文字（測試、除錯用） */
@@ -165,6 +198,7 @@ interface Buffers {
   depth: Float64Array
   shiny: Uint8Array
   tex: Float64Array
+  mat: Uint8Array
 }
 
 // ── 背景：一列一列算 ─────────────────────────────────────────────
@@ -172,7 +206,7 @@ interface Buffers {
 // x 則是一格一格等距往右。很多東西（燈光、記號、倒影）整列算一次就好，細線也能算出精確的覆蓋比例。
 function drawBackground(fr: Frame, view: View, shades: Shade[], buf: Buffers): void {
   const { W, H, sx, dsx, dlen } = fr
-  const { vals, depth, shiny, tex } = buf
+  const { vals, depth, shiny, tex, mat } = buf
   const [ox, oy, oz] = view.cam
   const halfW = W / 2 - 0.5
   const col = (x: number, t: number): number => (x - ox) / (t * dsx) + halfW // 視線參數 t 那一列上，x 位置對應到第幾欄
@@ -228,15 +262,20 @@ function drawBackground(fr: Frame, view: View, shades: Shade[], buf: Buffers): v
     if (kind === 'floor') {
       drawFloor(fr, j, best, view, shades, buf)
     } else if (kind !== null) {
+      const m = kind === 'mask' ? MAT.MASK : MAT.DARK
       for (let i = 0; i < W; i++) {
         vals[r0 + i] = 0.0
         depth[r0 + i] = best * dlen[r0 + i]
+        mat[r0 + i] = m
       }
       if (kind === 'mask' && maskLit > 0) {
         const v = 0.95 * maskLit
         const i0 = Math.max(0, Math.ceil(col(-WALL_X, best)))
         const i1 = Math.min(W, Math.ceil(col(WALL_X, best)))
-        for (let i = i0; i < i1; i++) vals[r0 + i] = v
+        for (let i = i0; i < i1; i++) {
+          vals[r0 + i] = v
+          mat[r0 + i] = MAT.LIGHT
+        }
       }
     }
 
@@ -257,6 +296,7 @@ function drawBackground(fr: Frame, view: View, shades: Shade[], buf: Buffers): v
         depth[idx] = t * dlen[idx]
         shiny[idx] = 0
         tex[idx] = 1.0
+        mat[idx] = MAT.KICK
       }
     }
     if (best < INF) {
@@ -323,12 +363,15 @@ function drawFloor(fr: Frame, j: number, t: number, view: View, shades: Shade[],
   const rowV = new Float64Array(W)
   const rowT = new Float64Array(W).fill(1.0)
   const rowS = new Uint8Array(W)
+  const rowM = new Uint8Array(W)
+  const laneMat = z < 0 ? MAT.APPROACH : z < DECK_Z ? MAT.LANE : MAT.DECK
   let x = xFirst
   for (let i = 0; i < W; i++) {
     const ax = x >= 0 ? x : -x
     if (ax <= LANE_HW) {
       rowV[i] = lane
       rowS[i] = 1
+      rowM[i] = laneMat
       if (grain !== null) {
         const p = (x + LANE_HW) / BOARD_W
         const bd = Math.trunc(p)
@@ -345,20 +388,23 @@ function drawFloor(fr: Frame, j: number, t: number, view: View, shades: Shade[],
       // 溝槽：半圓形的管子，外側的斜面迎著光比較亮
       const u = (ax - LANE_HW) / GUTTER_W
       rowV[i] = 0.015 + 0.1 * u * u
+      rowM[i] = MAT.GUTTER
     } else {
       // 隔壁的球道：暗一點
       const xn = ax - WALL_X
       rowV[i] = xn < 0.1 ? 0.12 : xn < 0.1 + GUTTER_W ? 0.0 : 0.06
+      rowM[i] = MAT.SIDE
     }
     x += wx
   }
 
-  /** 把 x 在 [lo, hi] 的地方畫成深色記號（cz = 這一列有多少落在記號的 z 範圍裡）。 */
-  const mark = (lo: number, hi: number, cz: number, value = 0.03): void => {
+  /** 把 x 在 [lo, hi] 的地方畫成深色記號（cz = 這一列有多少落在記號的 z 範圍裡）。m：蓋住大半格的話換成這種東西 */
+  const mark = (lo: number, hi: number, cz: number, value = 0.03, m = 0): void => {
     for (let i = colsLo(lo), i1 = colsHi(hi); i < i1; i++) {
       const xi = xFirst + i * wx
       const cc = cz * cover(lo, hi, xi - wx / 2, xi + wx / 2)
       if (cc > 0) rowV[i] += (value - rowV[i]) * cc
+      if (m && cc > 0.3) rowM[i] = m
     }
   }
 
@@ -400,7 +446,9 @@ function drawFloor(fr: Frame, j: number, t: number, view: View, shades: Shade[],
       const tx = track[Math.min(track.length - 1, Math.trunc(z / TRACK_DZ))]
       for (let i = colsLo(tx - 0.03), i1 = colsHi(tx + 0.03); i < i1; i++) {
         const xi = xFirst + i * wx
-        rowV[i] += OIL_LINE * cover(tx - 0.03, tx + 0.03, xi - wx / 2, xi + wx / 2)
+        const cc = cover(tx - 0.03, tx + 0.03, xi - wx / 2, xi + wx / 2)
+        rowV[i] += OIL_LINE * cc
+        if (cc > 0.3 && rowM[i] === laneMat) rowM[i] = MAT.OIL
       }
     }
   }
@@ -411,7 +459,7 @@ function drawFloor(fr: Frame, j: number, t: number, view: View, shades: Shade[],
     if (d > 0.3 && d < length) {
       const gx = gx0 + slope * d
       const hw = Math.max(0.008, 0.45 * wx) // 遠處至少有大半格寬，才不會斷斷續續
-      mark(gx - hw, gx + hw, 1.0, GUIDE_LINE * (1 - (0.45 * d) / length))
+      mark(gx - hw, gx + hw, 1.0, GUIDE_LINE * (1 - (0.45 * d) / length), MAT.GUIDE)
     }
   }
 
@@ -456,20 +504,21 @@ function drawFloor(fr: Frame, j: number, t: number, view: View, shades: Shade[],
     }
   }
 
-  const { vals, depth, shiny, tex } = buf
+  const { vals, depth, shiny, tex, mat } = buf
   for (let i = 0; i < W; i++) {
     vals[r0 + i] = rowV[i]
     tex[r0 + i] = rowT[i]
     shiny[r0 + i] = rowS[i]
     depth[r0 + i] = t * dlen[r0 + i]
+    mat[r0 + i] = rowM[i]
   }
 }
 
 // ── 畫球和球瓶 ───────────────────────────────────────────────────
 // 每個東西都做成一個 hit(視線方向) 函式：打到的話回傳距離（> 0），沒打到回傳 -1；
 // 打到時亮度和花紋放在 HIT 裡（不每次配置新的陣列，比較快）。
-// 花紋是只改亮暗、不換字的細節（灰階模式才看得到），1 = 沒有花紋。
-const HIT = { v: 0, s: 1 }
+// 花紋是只改亮暗、不換字的細節（灰階模式才看得到），1 = 沒有花紋。m 是打到的是什麼（MAT，上色用）。
+const HIT = { v: 0, s: 1, m: 0 }
 type HitFn = (dx: number, dy: number, dz: number) => number
 interface Hitter {
   p0: Vec3
@@ -577,6 +626,7 @@ function ballHitter(cam: Vec3, center: Vec3, rots: readonly Mat3[], holesBody: r
     }
     HIT.v = v
     HIT.s = pattern
+    HIT.m = MAT.BALL
     return t
   }
 
@@ -642,10 +692,12 @@ function pinHitter(cam: Vec3, foot: Vec3, axis: Vec3, mirror: boolean): Hitter {
     let v = 0.08 + 0.8 * lam + 0.45 * Math.max(0.0, nx * hx + ny * hy + nz * hz) ** 25
     const rim = 1 + dx * nx + dy * ny + dz * nz // 白色亮面塑膠：輪廓附近映出周圍的燈光
     v += 0.18 * rim ** 4
-    if (PIN_STRIPE[0] < hh && hh < PIN_STRIPE[1]) v *= 0.45
+    const stripe = PIN_STRIPE[0] < hh && hh < PIN_STRIPE[1]
+    if (stripe) v *= 0.45
     if (grounded && hh < 0.05) v *= 0.55 + (0.45 * hh) / 0.05
     HIT.v = v
     HIT.s = 1.0
+    HIT.m = stripe ? MAT.STRIPE : MAT.PIN
     return t
   }
 
@@ -805,11 +857,13 @@ export function render(fr: Frame, view: View, tone = true): Grid {
     depth: new Float64Array(n).fill(INF),
     shiny: new Uint8Array(n),
     tex: new Float64Array(n).fill(1.0),
+    mat: new Uint8Array(n),
   }
   drawBackground(fr, view, floorShades(poses), buf)
-  const { vals, depth, shiny, tex } = buf
+  const { vals, depth, shiny, tex, mat } = buf
   const base = vals.slice()
   const bgDepth = depth.slice()
+  const bgMat = mat.slice()
 
   // 2. 倒影：只畫在球道表面上，用另一份深度
   if (REFLECT > 0) {
@@ -860,6 +914,7 @@ export function render(fr: Frame, view: View, tone = true): Grid {
           vals[idx] = HIT.v
           tex[idx] = HIT.s
           oid[idx] = tag
+          mat[idx] = HIT.m
         }
       }
     }
@@ -891,6 +946,7 @@ export function render(fr: Frame, view: View, tone = true): Grid {
     const ss = new Float64Array(SUB.length)
     const sWho = new Int16Array(SUB.length)
     const sBest = new Float64Array(SUB.length)
+    const sMat = new Uint8Array(SUB.length)
     for (const idx of edge) {
       const i = idx % W
       const j = Math.trunc(idx / W)
@@ -903,6 +959,7 @@ export function render(fr: Frame, view: View, tone = true): Grid {
         let v = pre[idx]
         let s = preTex[idx]
         let who = 0
+        let m = bgMat[idx]
         for (const { hit, tag } of near) {
           const t = hit(dx, dy, dz)
           if (t > 0 && t < best) {
@@ -910,9 +967,11 @@ export function render(fr: Frame, view: View, tone = true): Grid {
             v = HIT.v
             s = HIT.s
             who = tag
+            m = HIT.m
           }
         }
         sWho[k] = who
+        sMat[k] = m
         sBest[k] = best
         sv[k] = v
         ss[k] = s
@@ -925,10 +984,12 @@ export function render(fr: Frame, view: View, tone = true): Grid {
         if (sWho[k] && sBest[k] < frontBest) {
           frontBest = sBest[k]
           front = sWho[k] // 最前面的那個東西
+          mat[idx] = sMat[k]
         }
       }
       if (front === 0) {
         solid[idx] = 0
+        mat[idx] = bgMat[idx]
         continue
       }
       const cov: [number, number][] = []
@@ -944,6 +1005,7 @@ export function render(fr: Frame, view: View, tone = true): Grid {
   // 5. 亮度 → 字元（灰階模式再加上每個字的亮暗）
   const top = CHARS.length - 1
   const out = new Grid(W, H, tone)
+  out.mat = mat
   const chars = out.chars
   if (out.tone) {
     const tones = out.tone
@@ -960,6 +1022,7 @@ export function render(fr: Frame, view: View, tone = true): Grid {
       const g = glyph.get(idx)
       if (g) {
         chars[idx] = g.charCodeAt(0)
+        mat[idx] |= LITERAL
         tb = 0.35 + 0.65 * Math.min(1.0, v) ** 0.55 // 描邊字元照這格的平均亮度
       } else {
         if (solid[idx] && k < 1) {
@@ -976,6 +1039,7 @@ export function render(fr: Frame, view: View, tone = true): Grid {
       const g = glyph.get(idx)
       if (g) {
         chars[idx] = g.charCodeAt(0)
+        mat[idx] |= LITERAL
         continue
       }
       let k = Math.trunc(vals[idx] * (0.5 + 0.5 * tex[idx]) * top + 0.5) // 單色模式：木紋只算一半，才不會到處跳字
@@ -1001,10 +1065,11 @@ export function textWidth(text: string): number {
   return w
 }
 
-/** 把 text 疊在第 j 列、第 i 格開始的地方。疊上去的字用預設的顏色。 */
-export function put(grid: Grid, j: number, i: number, text: string): void {
+/** 把 text 疊在第 j 列、第 i 格開始的地方。疊上去的字用預設的顏色（m：網頁版上色用，見 MAT）。 */
+export function put(grid: Grid, j: number, i: number, text: string, m: number = MAT.TEXT): void {
   if (j < 0 || j >= grid.H) return
-  const { W, chars, tone } = grid
+  const { W, chars, tone, mat } = grid
+  m |= LITERAL
   const r0 = j * W
   for (const ch of text) {
     const w = charWidth(ch)
@@ -1016,9 +1081,11 @@ export function put(grid: Grid, j: number, i: number, text: string): void {
     if (chars[r0 + i] === 0 && i > 0) chars[r0 + i - 1] = 32 // 蓋到別的中文字的右半邊：左半邊改成空白
     if (i + w < W && chars[r0 + i + w] === 0) chars[r0 + i + w] = 32 // 蓋到別的中文字的左半邊：右半邊改成空白
     chars[r0 + i] = ch.charCodeAt(0)
+    mat[r0 + i] = m
     if (tone) tone[r0 + i] = -1
     if (w === 2) {
       chars[r0 + i + 1] = 0
+      mat[r0 + i + 1] = m
       if (tone) tone[r0 + i + 1] = -1
     }
     i += w
@@ -1058,8 +1125,11 @@ export function banner(text: string, W: number): string[] {
 /** 大字一共幾列高（含上下留白） */
 export const BANNER_ROWS = 7
 
+const BANNER_MAT: Record<string, number> = { 'STRIKE!': MAT.STRIKE, SPARE: MAT.SPARE, GUTTER: MAT.GUTTER_WORD }
+
 export function putBanner(grid: Grid, text: string, j0: number): void {
   const lines = banner(text, grid.W)
   const i0 = Math.max(0, Math.trunc((grid.W - lines[0].length) / 2))
-  lines.forEach((line, dj) => put(grid, j0 + dj, i0, line))
+  const m = BANNER_MAT[text] ?? MAT.TEXT
+  lines.forEach((line, dj) => put(grid, j0 + dj, i0, line, m))
 }

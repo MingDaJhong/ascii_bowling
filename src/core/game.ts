@@ -18,7 +18,7 @@
  *     Game                  遊戲流程：處理按鍵、決定現在在哪一步、要畫什麼
  */
 import { BALL_TYPES, type BallType } from './balls'
-import { ALL_PINS, approach, laneOil, play, rackPoses, type Recording, type Throw } from './physics'
+import { ALL_PINS, approach, laneOil, playSteps, rackPoses, type Approach, type Recording, type Throw } from './physics'
 import { fmtFixed, pyRound, radians, round2, type Rng } from './py'
 import { BANNER_ROWS, Grid, IDENTITY, putBanner, render, type Frame, type View } from './render'
 import { Replay, aimCamera } from './replay'
@@ -44,11 +44,11 @@ export const STEPS: readonly [Phase, string][] = [['position', '站位'], ['dire
 
 /** 鍵盤版的操作說明（觸控版的說明在 ui 裡，跟著按鈕寫） */
 export const HELP: Record<Phase, string> = {
-  position: '←→ 移動站位　空白鍵 確定　Tab 換球　C 灰階　Q 回選單',
+  position: '←→ 移動站位　空白鍵 確定　Tab 換球　Esc 選單',
   direction: '←→ 調整方向　空白鍵 確定　Backspace 回上一步',
   power: '看準時機按空白鍵出手！（越用力越快，也越難瞄準）　Backspace 回上一步',
   rolling: '空白鍵 跳過',
-  result: '空白鍵 再丟一球　Q 回選單',
+  result: '空白鍵 再丟一球　Esc 選單',
 }
 
 /**
@@ -158,6 +158,15 @@ export function resultText(r: ShotResult): { title: string; pins: string[] } {
   return { title, pins }
 }
 
+/** 球瓶區還沒算完時先播的記錄：只有球在球道上的部分，球瓶都還站著。跟整球的記錄開頭一模一樣。 */
+function laneOnly(start: Approach, rack: readonly number[]): Recording {
+  const poses = rackPoses(rack)
+  return {
+    balls: start.balls, poses: start.balls.map(() => poses), track: start.track,
+    tHit: null, down: [], tDown: null, tEnd: start.t, gutter: false,
+  }
+}
+
 export class Game {
   rules: Rules
   history: ShotResult[] = [] // 每一球的 ShotResult
@@ -174,6 +183,7 @@ export class Game {
   done = false
   tone = TONE
   rack: readonly number[]
+  private pending: Generator<void, Recording | null> | null = null // 出手後球瓶區還沒算完的部分（見 think()）
 
   constructor(
     public rng: Rng,
@@ -215,6 +225,7 @@ export class Game {
       } else if (key === 'esc' || key === 'backspace') this.phase = 'direction'
     } else if (phase === 'rolling') {
       if ((key === 'space' || key === 'enter') && when - this.t0 >= SKIP_AFTER) {
+        this.think()
         this.t0 = this.clock() - this.replay!.length - RESULT_DELAY // 跳過：直接看結果
       }
     } else if (phase === 'result') {
@@ -222,28 +233,60 @@ export class Game {
     }
   }
 
-  /** 出手：用物理模擬算出整球（幾毫秒），之後照時間播放。 */
+  /**
+   * 出手：用物理模擬算出整球，之後照時間播放。
+   * 球在球道上的部分很快（零點幾毫秒），算完馬上開始播；球瓶區的碰撞比較花時間（幾毫秒到幾十毫秒，手機上更久），
+   * 一口氣算完畫面會頓一下，所以留給 think() 分到接下來的好幾格去算。球滾到球瓶前至少要將近兩秒，來得及算完；
+   * 算完之前 result 是 null。
+   */
   release(power: number): void {
     const bt = this.ballType
     const throw_ = bt.throw(power, this.rng) // 含出手的小誤差
     const oil = laneOil(this.rng) // 這一球的油長度也略有不同
     const start = approach(throw_.ball(boardX(this.board), radians(this.aim)), oil)
-    const rec = play(start, oil, this.rng, this.rack)!
     this.power = power
     this.throw = throw_
-    this.replay = new Replay(rec, bt)
-    this.result = new ShotResult(bt, throw_, this.board, this.aim, power, this.rack, rec)
+    this.replay = new Replay(laneOnly(start, this.rack), bt) // 先播球在球道上的部分，球瓶區算完再換成整球
+    this.result = null
+    this.pending = playSteps(start, oil, this.rng, this.rack)
     this.phase = 'rolling'
-    this.t0 = this.clock() // 從算完的這一刻開始播
+    this.t0 = this.clock() // 從這一刻開始播
+  }
+
+  /**
+   * 接著算出手後還沒算完的球瓶區，算到 performance.now() 超過 until（毫秒）就先停，下一格再接著算；
+   * 不傳 until 就一口氣算完。這段時間別的地方都不會用到 rng，所以分幾次算、結果都跟一口氣算完一樣。
+   */
+  think(until = Infinity): void {
+    const steps = this.pending
+    if (steps === null) return
+    for (;;) {
+      const r = steps.next()
+      if (r.done) {
+        const rec = r.value!
+        this.pending = null
+        this.replay = new Replay(rec, this.ballType)
+        this.result = new ShotResult(this.ballType, this.throw!, this.board, this.aim, this.power!, this.rack, rec)
+        return
+      }
+      if (until !== Infinity && performance.now() >= until) return
+    }
   }
 
   nextThrow(): void {
+    this.think() // 還沒算完就先算完（之後的亂數才會跟同樣的操作一樣）
     this.rack = this.rules.rack(this.history)
     this.replay = this.result = this.power = null
     this.phase = 'position'
   }
 
   update(now: number): void {
+    if (this.pending !== null) {
+      // 很慢的機器：球都滾到球瓶前了還沒算完，只好一口氣算完。
+      // 這一格先不換到結果（讓 ui 有機會在 result 進到 history 之前處理它，例如一般比賽的 TenPin.settle()）
+      if (now - this.t0 >= this.replay!.length) this.think()
+      return
+    }
     if (this.phase === 'rolling' && now - this.t0 >= this.replay!.length + RESULT_DELAY) {
       this.phase = 'result'
       this.history.push(this.result!)

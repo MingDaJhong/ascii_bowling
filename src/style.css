@@ -75,6 +75,19 @@ body {
   display: block;
 }
 
+/* 能用 WebGL 的話顯示 WebGL 那一層（platform/webgl.ts），原本的 canvas 藏起來、不畫 */
+.stage canvas.gl {
+  display: none;
+}
+
+.stage.gl-on canvas.gl {
+  display: block;
+}
+
+.stage.gl-on canvas.screen {
+  visibility: hidden;
+}
+
 .off {
   visibility: hidden;
 }
@@ -414,9 +427,43 @@ body {
   flex-direction: column;
   gap: var(--gap);
   width: min(80vw, 18em);
+  max-height: calc(100% - 2 * var(--gap)); /* 橫拿的手機不夠高：可以捲 */
+  overflow-y: auto;
   padding: 1em 1.2em 1.2em;
   border: 1px solid var(--line);
   background: rgba(0, 0, 0, 0.92);
+}
+
+/* 用鍵盤（↑↓）選到的項目 */
+[data-input="keyboard"] .popup .btn.sel {
+  outline: 1px solid var(--fg);
+  outline-offset: 2px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.popup-hint {
+  color: var(--dim);
+  font-size: 0.85em;
+  text-align: center;
+}
+
+/* 光暈、CRT 濾鏡並排，選單才不會太高 */
+.popup-row {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: var(--gap);
+}
+
+.popup-row .btn {
+  padding: 0 0.4em;
+}
+
+/* 按鈕後面的對應按鍵（只有鍵盤會顯示） */
+.btn .key {
+  margin-left: 0.5em;
+  color: var(--dim);
+  font-size: 0.85em;
 }
 
 .popup-title {
@@ -555,6 +602,12 @@ body {
 
 .menu-extras {
   margin-top: 0.8em;
+}
+
+.menu-display {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.4em;
 }
 
 .menu-extras .btn {

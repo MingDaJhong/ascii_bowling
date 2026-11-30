@@ -1,5 +1,6 @@
 /**
  * 網頁版自己改的物理（球瓶區的 3D 物理、外側比較短的油、轉速跟著力道變），沒有 Python 對照。
+ * 還有遊戲出手後把球瓶區分好幾格算（Game.think()）：結果要跟一口氣算完一樣。
  * 先用幾個簡單的情境（只擺一支瓶）檢查行為像不像真的，再檢查整球模擬一定要成立的性質：
  * 瓶子不陷進地板、不互相穿過去、最後會停下來、同一個種子同一個結果、打進口袋大多全倒。
  * 全倒率跟 USBC 實測比是用 `pnpm carry`（給人看的數字，不是測試）。
@@ -7,12 +8,13 @@
 import { describe, expect, it } from 'vitest'
 import { ballType } from '../src/core/balls'
 import { Z_AIM, searchShot } from '../src/core/demo'
-import { AIM_LIMIT, BOARD_RANGE } from '../src/core/game'
+import { AIM_LIMIT, BOARD_RANGE, Game, RESULT_DELAY } from '../src/core/game'
 import {
   Ball, MU_DRY, MU_OIL, OIL_LEN, PIN_CM, PinBody, PinDeck, SIM_DT, Throw, finish, floorDepth, muAt, pinRadius, play,
   type Approach, type Pose, type Recording,
 } from '../src/core/physics'
 import { PyRandom, radians } from '../src/core/py'
+import { Frame, render } from '../src/core/render'
 import { BALL_R, LANE_LEN, PIN_H, PIN_PROFILE, boardX } from '../src/core/world'
 
 const INCH = 0.0254
@@ -255,6 +257,61 @@ describe('自動示範', () => {
       const s = finish(searchShot(rng))
       expect(s.replay.rec.down.every(Boolean)).toBe(true)
       expect(s.length).toBeGreaterThan(s.tStrike)
+    }
+  })
+})
+
+describe('遊戲出手：球瓶區分好幾格算', () => {
+  /** 用同一個種子丟兩球；slices = true 的話每次 think() 只算一小段 */
+  function shoot(slices: boolean) {
+    let now = 10
+    const g = new Game(new PyRandom(7), null, () => now)
+    const throws = []
+    for (const power of [0.9, 1.3]) {
+      g.handle('space', now) // 站位 → 方向
+      g.handle('space', now) // 方向 → 力道
+      now += power
+      g.handle('space', now) // 出手
+      expect(g.phase).toBe('rolling')
+      expect(g.result).toBeNull()
+      const lane = g.replay!
+      let n = 0
+      if (slices) {
+        while (g.result === null) {
+          g.think(-1) // 期限早就過了：每次只算一小段
+          n++
+        }
+        expect(n).toBeGreaterThan(10)
+      } else g.think()
+      throws.push({ lane, full: g.replay!, result: g.result! })
+      now = g.t0 + g.replay!.length + RESULT_DELAY + 0.01
+      g.update(now)
+      expect(g.phase).toBe('result')
+      g.handle('space', now)
+    }
+    return throws
+  }
+
+  it('分幾次算跟一口氣算完一模一樣', () => {
+    const a = shoot(true)
+    const b = shoot(false)
+    a.forEach((s, k) => {
+      expect(s.full.rec).toEqual(b[k].full.rec)
+      expect(s.result.knocked).toEqual(b[k].result.knocked)
+    })
+  })
+
+  it('算完之前先播的球道部分，畫出來跟整球的開頭一樣', () => {
+    const fr = new Frame(80, 30, 0)
+    for (const { lane, full } of shoot(false)) {
+      expect(lane.length).toBeGreaterThan(1.5) // 球滾到球瓶前有足夠的時間算球瓶區
+      for (let T = 0; T <= lane.length; T += 0.1) {
+        const want = render(fr, full.view(T), true)
+        const got = render(fr, lane.view(T), true)
+        expect(got.chars, `T=${T}`).toEqual(want.chars)
+        expect(got.tone, `T=${T}`).toEqual(want.tone)
+        expect(got.mat, `T=${T}`).toEqual(want.mat)
+      }
     }
   })
 })
