@@ -5,7 +5,7 @@
  * 再用物理模擬到全倒為止；沒全倒、或有瓶拖拖拉拉太慢倒的，就換一組重算。
  */
 import { ballType, type BallType } from './balls'
-import { INF, SIM_DT, approach, play, type GiveUp, type Throw } from './physics'
+import { INF, SIM_DT, approach, playSteps, type GiveUp, type Recording, type Throw } from './physics'
 import { copysign, fmtFixed, type Rng } from './py'
 import { Frame, Grid, putBanner, render } from './render'
 import { Replay } from './replay'
@@ -54,44 +54,50 @@ export function solveLaunch(throw_: Throw, x0: number, oil: number, pocket: numb
   return angle
 }
 
-/** 一球隨機的全倒。 */
-export class DemoShot {
-  ballType!: BallType
-  throw!: Throw
-  replay!: Replay
-  tStrike!: number
-  length!: number
+/**
+ * 找一球隨機的全倒。每算一小段就停一下（yield），畫面可以在播上一球的時候，用每一格剩下的時間慢慢算下一球；
+ * 一口氣算完用 finish(searchShot(rng))。
+ */
+export function* searchShot(rng: Rng): Generator<void, DemoShot> {
+  const keys = DEMO_BALLS.map((b) => b[0])
+  const weights = DEMO_BALLS.map((b) => b[1])
+  const slow: GiveUp = (t, tHit, pins) => tHit !== null && t > tHit + KNOCKDOWN_MAX && pins.some((p) => p.downAt === null)
 
-  constructor(rng: Rng) {
-    const keys = DEMO_BALLS.map((b) => b[0])
-    const weights = DEMO_BALLS.map((b) => b[1])
-    const slow: GiveUp = (t, tHit, pins) => tHit !== null && t > tHit + KNOCKDOWN_MAX && pins.some((p) => p.downAt === null)
-
-    for (let attempt = 0; attempt < 300; attempt++) {
-      const key = rng.choice(keys, weights)
-      const [, , xRange, powerRange] = DEMO_BALLS[keys.indexOf(key)]
-      const bt = ballType(key)
-      const throw_ = bt.throw(rng.uniform(powerRange[0], powerRange[1]), rng)
-      const x0 = rng.uniform(xRange[0], xRange[1])
-      const oil = rng.uniform(OIL_RANGE[0], OIL_RANGE[1])
-      const pocket = rng.uniform(POCKET_RANGE[0], POCKET_RANGE[1])
-      const angle = solveLaunch(throw_, x0, oil, pocket)
-      if (angle === null) continue
-      const start = approach(throw_.ball(x0, angle), oil)
-      for (let k = 0; k < 10; k++) {
-        // 同樣的出手，球瓶的反應帶點隨機；沒全倒就重算
-        const rec = play(start, oil, rng, undefined, slow)
-        if (rec && rec.down.every(Boolean)) {
-          this.ballType = bt
-          this.throw = throw_
-          this.replay = new Replay(rec, bt)
-          this.tStrike = rec.tDown! + 0.35
-          this.length = this.tStrike + AFTER_STRIKE
-          return
-        }
-      }
+  for (let attempt = 0; attempt < 300; attempt++) {
+    const key = rng.choice(keys, weights)
+    const [, , xRange, powerRange] = DEMO_BALLS[keys.indexOf(key)]
+    const bt = ballType(key)
+    const throw_ = bt.throw(rng.uniform(powerRange[0], powerRange[1]), rng)
+    const x0 = rng.uniform(xRange[0], xRange[1])
+    const oil = rng.uniform(OIL_RANGE[0], OIL_RANGE[1])
+    const pocket = rng.uniform(POCKET_RANGE[0], POCKET_RANGE[1])
+    const angle = solveLaunch(throw_, x0, oil, pocket)
+    yield
+    if (angle === null) continue
+    const start = approach(throw_.ball(x0, angle), oil)
+    for (let k = 0; k < 10; k++) {
+      // 同樣的出手，球瓶的反應帶點隨機；沒全倒就重算
+      const rec = yield* playSteps(start, oil, rng, undefined, slow)
+      if (rec && rec.down.every(Boolean)) return new DemoShot(bt, throw_, rec)
     }
-    throw new Error('找不到能全倒的一球，請放寬隨機範圍')
+  }
+  throw new Error('找不到能全倒的一球，請放寬隨機範圍')
+}
+
+/** 一球隨機的全倒（用 searchShot() 找）。 */
+export class DemoShot {
+  ballType: BallType
+  throw: Throw
+  replay: Replay
+  tStrike: number
+  length: number
+
+  constructor(bt: BallType, throw_: Throw, rec: Recording) {
+    this.ballType = bt
+    this.throw = throw_
+    this.replay = new Replay(rec, bt)
+    this.tStrike = rec.tDown! + 0.35
+    this.length = this.tStrike + AFTER_STRIKE
   }
 
   /** 畫一格（含 STRIKE! 大字）。 */

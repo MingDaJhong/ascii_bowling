@@ -1,0 +1,290 @@
+/**
+ * 全倒率量測：瓶區的物理跟真實數據比一比，以及每一種球實際打起來有多容易全倒。
+ *
+ * 用法（在專案根目錄）：
+ *     pnpm carry                    兩部分都跑
+ *     pnpm carry pins               只跑第 1 部分（瓶區）
+ *     pnpm carry balls              只跑第 2 部分（各球種）
+ *     pnpm carry pins E_PIN=0.6     改 physics.ts 的 DECK 參數試試看（可以好幾個），不用改程式
+ *     N=400 pnpm carry pins         每一格多丟幾球（預設 200，越多越準也越慢）
+ *     V=7.5 pnpm carry pins         第 1 部分的球速（m/s，預設 6.5）
+ *
+ * 1. 瓶區：球直接擺在瓶前、純滾動、固定球速滾進去，掃過「擊中位置 × 進瓶角度」，
+ *    跟 USBC 的實測曲線比對。只看瓶子的物理，跟出手誤差、油都無關。
+ * 2. 各球種：照玩家的操作（站位、方向、力道）找出最好的幾組，含出手誤差和油的變化，
+ *    看每種球最多能打出幾成全倒、能打出五成以上的組合有多少。
+ *
+ * 亂數用固定的種子，程式沒改的話每次跑出來的數字都一樣，改了物理才看得出差別。
+ * 用 worker_threads 平行跑；每一格各自有種子，所以結果跟分給哪個 worker 無關。
+ *
+ * 這不是測試：數字沒有「過／不過」，是改物理時拿來看有沒有更接近真實。
+ */
+import { availableParallelism } from 'node:os'
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
+import { BALL_TYPES, ballType } from '../src/core/balls'
+import { Ball, DECK, OIL_LEN, SIM_DT, Throw, approach, laneOil, play, type Approach } from '../src/core/physics'
+import { PyRandom, degrees, radians } from '../src/core/py'
+import { BALL_R, LANE_LEN, boardX } from '../src/core/world'
+
+// ── USBC 的實測（Pin Carry Study, Bowl Expo 2009，"ALL APPROVED PINS" 三張圖，從圖上讀的，誤差約 ±2%）────
+// 橫軸是球離 1 號瓶中線多遠（吋，往 3 號瓶那邊），從 0.5 到 5.5 每 0.25 吋一點。
+// 同一組曲線也出現在 USBC 2018 Bowling Technology Study 的 chart 17。
+const INCH = 0.0254
+const OFFSETS = Array.from({ length: 21 }, (_, i) => 0.5 + i * 0.25)
+const USBC_STRIKE: Record<number, number[]> = {
+  2: [18, 12, 14, 53, 65, 79, 92, 93, 94, 96, 82, 72, 31, 16, 42, 29, 22, 28, 43, 28, 10],
+  4: [2, 7, 48, 61, 77, 86, 94, 89, 99, 97, 91, 76, 62, 35, 50, 67, 65, 55, 38, 12, 4],
+  6: [18, 58, 56, 86, 94, 93, 97, 99, 100, 99, 96, 83, 80, 49, 41, 69, 79, 61, 28, 7, 8],
+}
+// 同一張圖的紅點：只剩 10 號瓶的比例
+const USBC_TEN: Record<number, number[]> = {
+  2: [8, 2, 0, 0, 0, 0, 0, 0, 1, 3, 14, 17, 38, 29, 6, 0, 0, 0, 0, 0, 0],
+  4: [2, 1, 2, 0, 0, 0, 0, 0, 1, 3, 8, 22, 37, 62, 32, 6, 0, 0, 0, 0, 0],
+  6: [2, 5, 1, 1, 0, 0, 0, 0, 0, 1, 4, 18, 21, 51, 51, 25, 5, 3, 7, 3, 3],
+}
+const ANGLES = [0, 1, 2, 4, 6] // 0°、1° 是直球的範圍，USBC 沒量
+
+// ── 要平行跑的工作 ───────────────────────────────────────────────
+type Task =
+  | { kind: 'pins'; offset: number; angle: number; v: number; n: number; seed: number }
+  | { kind: 'ball'; key: string; power: number; board: number; aim: number; n: number; seed: number }
+
+interface Tally {
+  strikes: number
+  ten: number // 只剩 10 號瓶
+  pins: number // 總共打倒幾支
+  leaves: [string, number][] // 剩下哪些瓶（"5"、"7-10"……）出現幾次
+}
+
+/** 球擺在 1 號瓶前面，從右往左滾進 1、3 號瓶之間的口袋（右手曲球的方向），已經是純滾動。 */
+function rollIn(offset: number, angle: number, v: number): Approach {
+  const z0 = LANE_LEN - 0.45 // 還沒碰到 1 號瓶
+  const th = radians(angle)
+  const x0 = offset + Math.tan(th) * (LANE_LEN - z0) // 照這個方向滾到 1 號瓶那一排時，剛好在 offset
+  const vx = -v * Math.sin(th)
+  const vz = v * Math.cos(th)
+  const ball = new Ball(x0, BALL_R, z0, vx, vz, vz / BALL_R, 0.0, -vx / BALL_R)
+  return { ball, balls: [], track: [], t: 0.0, step: 0 }
+}
+
+function tally(): Tally & { map: Map<string, number> } {
+  return { strikes: 0, ten: 0, pins: 0, leaves: [], map: new Map() }
+}
+
+function count(t: ReturnType<typeof tally>, down: readonly boolean[]): void {
+  const left = down.flatMap((d, i) => (d ? [] : [i + 1]))
+  t.pins += 10 - left.length
+  if (left.length === 0) t.strikes++
+  else t.map.set(left.join('-'), (t.map.get(left.join('-')) ?? 0) + 1)
+  if (left.length === 1 && left[0] === 10) t.ten++
+}
+
+function runTask(task: Task): Tally {
+  const rng = new PyRandom(task.seed)
+  const t = tally()
+  for (let i = 0; i < task.n; i++) {
+    if (task.kind === 'pins') {
+      count(t, play(rollIn(task.offset, task.angle, task.v), OIL_LEN, rng)!.down)
+    } else {
+      // 跟 Game.release() 一樣的順序：出手（含誤差）→ 這一球的油 → 滾 → 撞瓶
+      const th = ballType(task.key).throw(task.power, rng)
+      const oil = laneOil(rng)
+      count(t, play(approach(th.ball(boardX(task.board), radians(task.aim)), oil), oil, rng)!.down)
+    }
+  }
+  return { strikes: t.strikes, ten: t.ten, pins: t.pins, leaves: [...t.map] }
+}
+
+/** 命令列上的 KEY=VALUE：改 DECK 的參數（每個 worker 也要各自改一次）。 */
+type Overrides = Record<string, number>
+
+function applyOverrides(o: Overrides): void {
+  for (const [k, v] of Object.entries(o)) (DECK as Record<string, number>)[k] = v
+}
+
+let overrides: Overrides = {}
+
+/** 把工作分給每個 CPU 核心跑，回傳的順序跟 tasks 一樣。 */
+async function runAll(tasks: Task[]): Promise<Tally[]> {
+  const results: Tally[] = new Array(tasks.length)
+  let next = 0
+  const workers = Math.min(availableParallelism(), tasks.length)
+  await Promise.all(Array.from({ length: workers }, () => new Promise<void>((resolve, reject) => {
+    const w = new Worker(new URL(import.meta.url), { workerData: overrides })
+    const feed = (): void => {
+      if (next >= tasks.length) {
+        void w.terminate().then(() => resolve())
+        return
+      }
+      const i = next++
+      w.postMessage({ i, task: tasks[i] })
+    }
+    w.on('message', ({ i, result }: { i: number; result: Tally }) => {
+      results[i] = result
+      feed()
+    })
+    w.on('error', reject)
+    feed()
+  })))
+  return results
+}
+
+// ── 輸出用的小工具 ───────────────────────────────────────────────
+const pct = (k: number, n: number): number => Math.round((100 * k) / n)
+const pad = (s: string | number, w: number): string => String(s).padStart(w)
+
+function topLeaves(list: [string, number][], k: number): string {
+  return list.sort((a, b) => b[1] - a[1]).slice(0, k).map(([name, c]) => `${name}:${c}`).join('  ')
+}
+
+/** 全倒率 >= lo 的點有幾個，換算成寬度（吋） */
+function zone(curve: readonly number[], lo: number): number {
+  return curve.filter((v) => v >= lo).length * 0.25
+}
+
+function rms(a: readonly number[], b: readonly number[]): number {
+  return Math.sqrt(a.reduce((s, v, i) => s + (v - b[i]) ** 2, 0) / a.length)
+}
+
+// ── 第 1 部分：瓶區 ──────────────────────────────────────────────
+async function pins(): Promise<void> {
+  const n = Number(process.env.N ?? 200)
+  const v = Number(process.env.V ?? 6.5)
+  const t0 = Date.now()
+  const tasks: Task[] = []
+  ANGLES.forEach((angle, a) => OFFSETS.forEach((off, o) => {
+    tasks.push({ kind: 'pins', offset: off * INCH, angle, v, n, seed: 1000 + a * 100 + o })
+  }))
+  const res = await runAll(tasks)
+  const at = (a: number, o: number): Tally => res[a * OFFSETS.length + o]
+  const strike = ANGLES.map((_, a) => OFFSETS.map((_, o) => pct(at(a, o).strikes, n)))
+  const ten = ANGLES.map((_, a) => OFFSETS.map((_, o) => pct(at(a, o).ten, n)))
+
+  console.log(`\n1. 瓶區：擊中位置 × 進瓶角度 → 全倒率 %（球速 ${v} m/s、純滾動，每格 ${n} 球；括號是 USBC 實測）`)
+  console.log('   擊中位置：球的路線延長到 1 號瓶那一排時，球心離 1 號瓶中線多遠（往 3 號瓶那邊）\n')
+  console.log(`  擊中位置    ${ANGLES.map((a) => pad(`${a}°`, USBC_STRIKE[a] ? 9 : 5)).join('  ')}`)
+  OFFSETS.forEach((off, o) => {
+    const cells = ANGLES.map((a, ai) => {
+      const ref = USBC_STRIKE[a]
+      return ref ? `${pad(strike[ai][o], 3)} (${pad(ref[o], 3)})` : pad(strike[ai][o], 5)
+    })
+    console.log(`  ${off.toFixed(2)}" ${pad((off * 2.54).toFixed(1), 4)}cm  ${cells.join('  ')}`)
+  })
+  const row = (label: string, f: (ai: number, a: number) => string): void => {
+    console.log(`  ${label}${ANGLES.map((a, ai) => pad(f(ai, a), USBC_STRIKE[a] ? 9 : 5)).join('  ')}`)
+  }
+  console.log('')
+  for (const lo of [90, 80]) {
+    row(`好球帶≥${lo}%  `, (ai, a) => {
+      const w = `${zone(strike[ai], lo).toFixed(2)}"`
+      return USBC_STRIKE[a] ? `${w}(${zone(USBC_STRIKE[a], lo).toFixed(2)}")` : w
+    })
+  }
+  row('最高全倒率  ', (ai, a) => {
+    const m = Math.max(...strike[ai])
+    return USBC_STRIKE[a] ? `${m} (${Math.max(...USBC_STRIKE[a])})` : String(m)
+  })
+  // 曲線下面積：在這些擊中位置平均的全倒率。低角度跟高角度差多少，就是進瓶角度值多少
+  const area = (c: readonly number[]): string => (c.reduce((x, y) => x + y, 0) / c.length).toFixed(0)
+  row('平均全倒率  ', (ai, a) => (USBC_STRIKE[a] ? `${area(strike[ai])} (${area(USBC_STRIKE[a])})` : area(strike[ai])))
+  row('跟USBC差RMS ', (ai, a) => (USBC_STRIKE[a] ? rms(strike[ai], USBC_STRIKE[a]).toFixed(1) : ''))
+  row('只剩10號RMS ', (ai, a) => (USBC_TEN[a] ? rms(ten[ai], USBC_TEN[a]).toFixed(1) : ''))
+  const usbc = ANGLES.flatMap((a, ai) => (USBC_STRIKE[a] ? [ai] : []))
+  const all = (f: (ai: number) => number[], g: (a: number) => number[]): number =>
+    rms(usbc.flatMap(f), usbc.flatMap((ai) => g(ANGLES[ai])))
+  console.log(`  三種角度合起來的 RMS：全倒率 ${all((ai) => strike[ai], (a) => USBC_STRIKE[a]).toFixed(1)}、只剩 10 號 ${all((ai) => ten[ai], (a) => USBC_TEN[a]).toFixed(1)}`)
+
+  // 口袋（1.5"～3.25"）裡最常剩下的瓶
+  console.log('\n  口袋（1.50"～3.25"）最常剩下的瓶：')
+  ANGLES.forEach((a, ai) => {
+    const all = new Map<string, number>()
+    OFFSETS.forEach((off, o) => {
+      if (off < 1.5 || off > 3.25) return
+      for (const [k, c] of at(ai, o).leaves) all.set(k, (all.get(k) ?? 0) + c)
+    })
+    console.log(`  ${pad(`${a}°`, 3)}  ${topLeaves([...all], 6)}`)
+  })
+  console.log(`\n  （${((Date.now() - t0) / 1000).toFixed(1)} 秒）`)
+}
+
+// ── 第 2 部分：各球種 ────────────────────────────────────────────
+const Z_AIM = LANE_LEN - 0.16 // 看球在這裡的位置（差不多是碰到 1 號瓶的地方，跟 demo.ts 一樣）
+const mid = (r: readonly [number, number]): number => (r[0] + r[1]) / 2
+
+/** 沒有誤差、油長正好 OIL_LEN 時，球到 1 號瓶的位置和進瓶角度（往左為正）；掉溝或停下來回傳 null。 */
+function meanPath(key: string, power: number, board: number, aim: number): [number, number] | null {
+  const bt = ballType(key)
+  const th = new Throw(bt.speedAt(power), mid(bt.rev) * bt.revScale(power), radians(mid(bt.axis)), radians(mid(bt.tilt)), mid(bt.loft))
+  const ball = th.ball(boardX(board), radians(aim))
+  while (ball.z < Z_AIM) {
+    ball.step(SIM_DT, OIL_LEN, false)
+    if (ball.gutter || ball.vz < 1) return null
+  }
+  return [ball.x, -degrees(Math.atan2(ball.vx, ball.vz))]
+}
+
+async function balls(): Promise<void> {
+  const t0 = Date.now()
+  const POWERS = [0.5, 0.8]
+  const N1 = 20 // 第一輪：每一組先丟幾球，挑出最好的幾組
+  const N2 = 200 // 第二輪：最好的幾組再丟幾球
+  const TOP = 6
+  type Combo = { key: string; power: number; board: number; aim: number; x: number; angle: number }
+  const combos: Combo[] = []
+  for (const bt of BALL_TYPES) {
+    for (const power of POWERS) {
+      for (let board = 5; board <= 35; board++) {
+        for (let a = -30; a <= 30; a++) {
+          const aim = a / 10
+          const r = meanPath(bt.key, power, board, aim)
+          if (r && Math.abs(r[0]) < 0.16) combos.push({ key: bt.key, power, board, aim, x: r[0], angle: r[1] })
+        }
+      }
+    }
+  }
+  const r1 = await runAll(combos.map((c, i) => ({ kind: 'ball', ...c, n: N1, seed: 50000 + i })))
+  const groups = new Map<string, { c: Combo; t: Tally }[]>()
+  combos.forEach((c, i) => {
+    const g = `${c.key} ${c.power}`
+    if (!groups.has(g)) groups.set(g, [])
+    groups.get(g)!.push({ c, t: r1[i] })
+  })
+  const best = [...groups.values()].flatMap((g) => [...g].sort((a, b) => b.t.strikes - a.t.strikes || b.t.pins - a.t.pins).slice(0, TOP).map((e) => e.c))
+  const r2 = await runAll(best.map((c, i) => ({ kind: 'ball', ...c, n: N2, seed: 90000 + i })))
+
+  console.log(`\n2. 各球種：照玩家的操作找最好的站位＋方向（含出手誤差、油的變化；最好的 ${TOP} 組各丟 ${N2} 球）`)
+  console.log('   進瓶角度往左為正；擊中位置是球到 1 號瓶那一排時離中線多遠（正的是往 3 號瓶那邊）')
+  console.log(`   「≥50% 的組合」是第一輪每組 ${N1} 球時，全倒率五成以上的站位＋方向有幾組（越多越好打）\n`)
+  for (const [g, list] of groups) {
+    const idx = best.findIndex((c) => `${c.key} ${c.power}` === g)
+    const top = best.slice(idx, idx + TOP).map((c, k) => ({ c, t: r2[idx + k] })).sort((a, b) => b.t.strikes - a.t.strikes)
+    const { c, t } = top[0]
+    const good = list.filter((e) => e.t.strikes >= N1 / 2).length
+    console.log(`  ${g.padEnd(13)} 最高 ${pad(pct(t.strikes, N2), 3)}%  平均倒 ${(t.pins / N2).toFixed(2)} 支  ≥50% 的組合 ${pad(good, 3)}/${pad(list.length, 3)}`
+      + `   站第 ${c.board} 片 方向 ${c.aim.toFixed(1)}°  進瓶 ${c.angle.toFixed(1)}°  擊中 ${(c.x * 100).toFixed(1)}cm   剩：${topLeaves(t.leaves, 4)}`)
+  }
+  console.log(`\n  （${((Date.now() - t0) / 1000).toFixed(1)} 秒）`)
+}
+
+// ── 進入點 ───────────────────────────────────────────────────────
+if (isMainThread) {
+  const args = process.argv.slice(2)
+  const part = args[0] === 'pins' || args[0] === 'balls' ? args.shift() : undefined
+  for (const kv of args) {
+    const m = /^([A-Z_]+)=(-?[0-9.]+(?:e-?[0-9]+)?)$/.exec(kv)
+    if (!m || !(m[1] in DECK)) {
+      console.error(`用法：pnpm carry [pins|balls] [參數=值 ...]\n可以改的參數：${Object.keys(DECK).join(' ')}`)
+      process.exit(1)
+    }
+    overrides[m[1]] = Number(m[2])
+  }
+  if (args.length) console.log(`改了參數：${args.join(' ')}`)
+  if (part !== 'balls') await pins()
+  if (part !== 'pins') await balls()
+} else {
+  overrides = workerData as Overrides
+  applyOverrides(overrides)
+  parentPort!.on('message', ({ i, task }: { i: number; task: Task }) => {
+    parentPort!.postMessage({ i, result: runTask(task) })
+  })
+}

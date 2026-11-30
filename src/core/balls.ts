@@ -25,6 +25,11 @@ export const RELEASE_REV = 0.06 // 轉速（比例）
 export const RELEASE_AXIS = 3.0 // 側旋角度（度）
 export const POWER_SHAKE: Range = [0.6, 1.5] // 力道 0 → 1 時，上面的誤差再乘上多少：越用力越難控制
 
+// 力道小的時候，手臂甩得慢，球速和轉速一起變小：轉速跟球速的 REV_SPEED 次方成正比（全力時就是 rev 的範圍）。
+// Python 版的轉速跟力道無關，力道小的勾球變成「轉很快、球很慢」，會勾得比整條球道還寬，怎麼瞄都打不進口袋。
+// 1.5 次方時，力道越小還是勾得越多（放慢球速本來就是讓球多勾的方法），只是不會勾過頭。（網頁版才有）
+export const REV_SPEED = 1.5
+
 export type Range = readonly [number, number]
 /** 指孔：(方向, cos(角半徑)) */
 export type Hole = readonly [Vec3, number]
@@ -47,7 +52,8 @@ export class BallType {
   name = '球' // 中文名稱
   note = '' // 一句話說明
   speed: Range = [4.2, 9.6] // 力道 0 → 1 對應的球速（m/s），大約 15～35 km/h
-  rev: Range = [10.0, 14.0] // 轉速（rad/s，1 rad/s ≈ 9.5 rpm）
+  rev: Range = [10.0, 14.0] // 全力時的轉速（rad/s，1 rad/s ≈ 9.5 rpm），力道小的時候比較慢（見 revScale()）
+  revTrim = 1.0 // 網頁版的轉速再乘上多少（只有雙手球調低，見 TwoHandedBall）
   axis: Range = [0.0, 0.0] // 側旋角度（度）：轉軸往前歪多少，正的往左勾、負的往右勾
   tilt: Range = [0.0, 5.0] // 轉軸傾斜（度）：越接近 90° 越像陀螺
   loft: Range = [0.01, 0.05] // 出手時離地多高（公尺）
@@ -59,12 +65,21 @@ export class BallType {
     return lo + (hi - lo) * Math.min(1.0, Math.max(0.0, power))
   }
 
-  /** 用 power（0~1）的力道出手一次（含這一次出手的誤差）。亂數的使用順序跟 Python 版一樣。 */
-  throw(power: number, rng: Rng): Throw {
+  /**
+   * 力道 power 時，轉速要乘上多少：跟球速的 revSpeed 次方成正比（見 REV_SPEED），再乘上 revTrim。
+   * revSpeed 傳 0 就是 Python 版（轉速跟力道無關，測試用 0 跟 Python 版比對）。
+   */
+  revScale(power: number, revSpeed = REV_SPEED): number {
+    if (revSpeed === 0) return 1.0
+    return this.revTrim * Math.pow(this.speedAt(power) / this.speed[1], revSpeed)
+  }
+
+  /** 用 power（0~1）的力道出手一次（含這一次出手的誤差）。亂數的使用順序跟 Python 版一樣；revSpeed 見 revScale()。 */
+  throw(power: number, rng: Rng, revSpeed = REV_SPEED): Throw {
     const [lo, hi] = POWER_SHAKE
     const k = this.control * (lo + (hi - lo) * Math.min(1.0, Math.max(0.0, power)))
     const speed = this.speedAt(power) * (1 + jitter(rng, RELEASE_SPEED * k))
-    const rev = rng.uniform(this.rev[0], this.rev[1]) * (1 + jitter(rng, RELEASE_REV * k))
+    const rev = rng.uniform(this.rev[0], this.rev[1]) * (1 + jitter(rng, RELEASE_REV * k)) * this.revScale(power, revSpeed)
     const axis = rng.uniform(this.axis[0], this.axis[1]) + jitter(rng, RELEASE_AXIS * k)
     const tilt = radians(rng.uniform(this.tilt[0], this.tilt[1]))
     const loft = rng.uniform(this.loft[0], this.loft[1])
@@ -116,6 +131,8 @@ export class TwoHandedBall extends HookBall {
   name = '雙手曲球'
   note = '雙手出手、不放拇指（球上只有兩個指孔），轉速很高，比單手曲球勾得更猛'
   rev: Range = [45.0, 58.0]
+  // 網頁版調低兩成（全力時大約 340～440 rpm）：照原本的轉速，在這個物理模型裡勾得太多，力道不到 0.8 就怎麼瞄都打不進口袋
+  revTrim = 0.8
   holes = NO_THUMB
 }
 

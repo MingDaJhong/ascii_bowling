@@ -11,7 +11,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "fixtures": "python3 scripts/make_fixtures.py"
+    "fixtures": "python3 scripts/make_fixtures.py",
+    "carry": "node --experimental-transform-types --no-warnings --import ./scripts/ts-resolve.mjs scripts/carry.ts"
   },
   "devDependencies": {
     "typescript": "^7.0.2",

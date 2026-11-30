@@ -6,6 +6,9 @@
     ASCII_ANIMATION_PY=/path/to/ASCII_animation python3 scripts/make_fixtures.py
 
 只有改了 Python 版、或改了這個檔案才需要重新產生；產生出來的 tests/fixtures/*.json 要一起 commit。
+
+網頁版的球瓶和碰撞已經改成自己的 3D 物理（Python 版不再跟著改），所以這裡只留還是一對一移植的部分：
+亂數、球道資料、出手的誤差、球滾到球瓶前的球路、畫面、遊戲流程的按鍵。打倒哪些瓶不再跟 Python 版比。
 """
 import json
 import math
@@ -19,7 +22,7 @@ PY_SRC = pathlib.Path(os.environ.get("ASCII_ANIMATION_PY", ROOT.parent / "ASCII_
 OUT = ROOT / "tests" / "fixtures"
 sys.path.insert(0, str(PY_SRC))
 
-from bowling import balls, demo, game, physics, render, replay, world  # noqa: E402
+from bowling import balls, game, physics, render, replay, world  # noqa: E402
 from bowling.balls import BALL_TYPES  # noqa: E402
 from bowling.physics import ALL_PINS, approach, lane_oil, play  # noqa: E402
 from bowling.render import Frame, View  # noqa: E402
@@ -101,21 +104,19 @@ def simulate(case):
 
 
 def make_physics():
+    """出手的誤差、這一球的油、球滾到球瓶前的狀態（之後撞瓶的部分網頁版是自己的物理，不比）。"""
     out = []
     for case in PHYSICS_CASES:
-        bt, th, oil, start, rec = simulate(case)
-        n = len(rec.balls)
-        picks = sorted({0, n // 8, n // 4, n // 2, 3 * n // 4, n - 1})
+        kind, board, aim, power, seed, standing = case
+        rng = random.Random(seed)
+        th = BALL_TYPES[kind].throw(power, rng)
+        oil = lane_oil(rng)
+        start = approach(th.ball(world.board_x(board), math.radians(aim)), oil)
         out.append({
-            "case": list(case[:5]) + [list(case[5])],
+            "case": list(case[:5]) + [list(standing)],
             "throw": [th.speed, th.rev, th.axis, th.tilt, th.loft, th.dx, th.dangle],
             "oil": oil,
             "approach": {"ball": ball_state(start.ball), "t": start.t, "step": start.step, "n": len(start.balls)},
-            "rec": {"n": n, "t_hit": rec.t_hit, "down": rec.down, "t_down": rec.t_down, "t_end": rec.t_end,
-                    "gutter": rec.gutter, "track_n": len(rec.track)},
-            "frames": [{"i": i, "ball": list(rec.balls[i][:3]) + [list(rec.balls[i][3])],
-                        "poses": [None if p is None else [list(p[0]), list(p[1])] for p in rec.poses[i]]}
-                       for i in picks],
         })
     dump("physics", out)
 
@@ -200,19 +201,6 @@ def make_game():
     dump("game", {"seed": 2024, "t0": 100.0, "events": events, "states": states, "shots": shots, "meter": meter})
 
 
-def make_demo():
-    out = []
-    for seed in range(4):
-        rng = random.Random(seed)
-        shots = []
-        for _ in range(2):
-            s = demo.DemoShot(rng)
-            shots.append({"type": s.ball_type.key, "speed": s.throw.speed, "rev": s.throw.rev, "length": s.length,
-                          "t_strike": s.t_strike, "n": len(s.replay.rec.balls)})
-        out.append({"seed": seed, "shots": shots})
-    dump("demo", out)
-
-
 if __name__ == "__main__":
     print(f"Python 版：{PY_SRC}")
     make_random()
@@ -220,4 +208,3 @@ if __name__ == "__main__":
     make_physics()
     make_render()
     make_game()
-    make_demo()
