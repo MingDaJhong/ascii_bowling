@@ -13,6 +13,9 @@
  * 跟 Python 版不同的地方（字元、灰階的輸出還是一樣）：
  * - Frame 多了 fitAspect。畫面比這個比例窄（例如手機直拿）時，改成以寬度決定視角，球道才不會被左右裁掉（Python 版固定垂直視角）
  * - Grid 多了 mat：每一格畫的是什麼東西（球道、球、瓶頸的紅線、大字…），網頁版用來上色、決定光暈
+ * - putArrows()：瞄準時在球道的箭頭上疊一個 ^（手機的格子粗，箭頭常常看不到）；跟 putBanner() 一樣是畫好之後疊上去的
+ * - Frame 多了 lens（望遠小窗用，lensFrame()）：焦距可以另外指定、畫面的中心可以偏移；不傳就跟 Python 版一樣。
+ *   小窗畫好後用 putInset() 加框蓋進主畫面
  */
 import type { Hole } from './balls'
 import type { Mat3, Pose } from './physics'
@@ -78,8 +81,10 @@ export const MAT = {
   SPARE: 17,
   GUTTER_WORD: 18,
   TURKEY: 19, // TURKEY! 大字（連續三次全倒）
+  ARROW: 20, // 瞄準時疊在箭頭上的 ^（putArrows()）
+  LENS: 21, // 望遠小窗的框（putInset()）
 } as const
-export const MAT_COUNT = 20
+export const MAT_COUNT = 22
 export const LITERAL = 0x80
 
 /** 一格畫面：W × H 個字元，攤平成一維。 */
@@ -177,6 +182,17 @@ export function floorShades(poses: readonly Pose[]): Shade[] {
   return out
 }
 
+// 球道上的 7 個箭頭（瞄準用），排成往前指的 V 字：中間（第 4 支）最遠，往兩邊每支近 ARROW_STAGGER；
+// 第 k 支在第 5k 片木板（從右邊數），尖端在前面，往後 ARROW_LEN 公尺越來越寬
+export const ARROW_TIP = 4.88 // 中間那支的尖端（離犯規線，公尺）
+export const ARROW_STAGGER = 0.15
+export const ARROW_LEN = 0.25
+
+/** 第 k 支箭頭（1～7）的中心 (x, z) */
+export function arrowSpot(k: number): [number, number] {
+  return [LANE_HW - (5 * k - 0.5) * BOARD_W, ARROW_TIP - ARROW_STAGGER * Math.abs(k - 4) - ARROW_LEN / 2]
+}
+
 // 木紋查表（每條木板、每一段的深淺）
 const BOARD_OFF: number[] = []
 const BOARD_TEX: number[][] = []
@@ -209,7 +225,7 @@ function drawBackground(fr: Frame, view: View, shades: Shade[], buf: Buffers): v
   const { W, H, sx, dsx, dlen } = fr
   const { vals, depth, shiny, tex, mat } = buf
   const [ox, oy, oz] = view.cam
-  const halfW = W / 2 - 0.5
+  const halfW = fr.cx - 0.5
   const col = (x: number, t: number): number => (x - ox) / (t * dsx) + halfW // 視線參數 t 那一列上，x 位置對應到第幾欄
 
   for (let j = 0; j < H; j++) {
@@ -323,7 +339,7 @@ function drawFloor(fr: Frame, j: number, t: number, view: View, shades: Shade[],
   const z = oz + t * b
   const wx = t * dsx // 一格在地上有多寬（公尺）
   const xFirst = ox + t * fr.sx[0]
-  const halfW = W / 2 - 0.5
+  const halfW = fr.cx - 0.5
   // 這一列在地上涵蓋的 z 範圍（算橫線的覆蓋比例用）
   const [a0, b0] = fr.edges[j]
   const [a1, b1] = fr.edges[j + 1]
@@ -422,10 +438,10 @@ function drawFloor(fr: Frame, j: number, t: number, view: View, shades: Shade[],
   if (z > 4.2 && z < 5.0) {
     // 7 個箭頭（瞄準用），排成往前指的 V 字
     for (let k = 1; k < 8; k++) {
-      const back = 4.88 - 0.15 * Math.abs(k - 4) - z
-      if (back >= 0 && back <= 0.25) {
+      const back = ARROW_TIP - ARROW_STAGGER * Math.abs(k - 4) - z
+      if (back >= 0 && back <= ARROW_LEN) {
         const xa = LANE_HW - (5 * k - 0.5) * BOARD_W
-        const hw = (0.05 * back) / 0.25 + 0.004
+        const hw = (0.05 * back) / ARROW_LEN + 0.004
         mark(xa - hw, xa + hw, 1.0)
       }
     }
@@ -744,10 +760,19 @@ function edgeGlyph(coverPos: [number, number][], n: number): string | null {
 }
 
 /** 一種畫面大小：預先算好每一格的視線方向。 */
+/** 望遠小窗用：焦距（1 公尺遠的東西，1 公尺高佔幾列），和視線正前方落在畫面上的哪裡（欄、列） */
+export interface Lens {
+  focal: number
+  cx: number
+  cy: number
+}
+
 export class Frame {
   W: number
   H: number
   focal: number // 1 公尺遠的東西，1 公尺高佔幾列
+  cx: number // 正前方的視線落在第幾欄（一般是畫面正中間 W / 2，望遠小窗會偏）
+  cy: number // 正前方的視線落在第幾列（一般是 H / 2）
   footK: number // 1 公尺遠的地方，一個字元寬幾公尺
   dsx: number // 相鄰兩欄的視線，x 分量差多少
   sx: Float64Array
@@ -756,15 +781,20 @@ export class Frame {
   rays: Float64Array // 每一格正規化的視線 (x, y, z)
   dlen: Float64Array // 正規化前的長度
 
-  /** fitAspect：寬/高（字元數）比這個小時改成以寬度決定視角；0 = 跟 Python 版一樣固定垂直視角。 */
-  constructor(W: number, H: number, fitAspect = FIT_ASPECT) {
+  /**
+   * fitAspect：寬/高（字元數）比這個小時改成以寬度決定視角；0 = 跟 Python 版一樣固定垂直視角。
+   * lens：另外指定焦距和中心（望遠小窗，見 lensFrame()）；有的話 fitAspect 沒有作用。
+   */
+  constructor(W: number, H: number, fitAspect = FIT_ASPECT, lens: Lens | null = null) {
     this.W = W
     this.H = H
-    this.focal = Math.min(H, fitAspect > 0 ? W / fitAspect : H) / 2 / Math.tan(VFOV / 2)
+    this.focal = lens ? lens.focal : Math.min(H, fitAspect > 0 ? W / fitAspect : H) / 2 / Math.tan(VFOV / 2)
+    this.cx = lens ? lens.cx : W / 2
+    this.cy = lens ? lens.cy : H / 2
     this.footK = 1 / (this.focal * ASPECT)
     this.dsx = this.footK
     this.sx = new Float64Array(W)
-    for (let i = 0; i < W; i++) this.sx[i] = (i + 0.5 - W / 2) * this.dsx
+    for (let i = 0; i < W; i++) this.sx[i] = (i + 0.5 - this.cx) * this.dsx
     this.rows = []
     for (let j = 0; j < H; j++) this.rows.push(this.rowDir(j + 0.5))
     this.edges = []
@@ -786,14 +816,25 @@ export class Frame {
   }
 
   rowDir(y: number): [number, number] {
-    const sy = (this.H / 2 - y) / this.focal
+    const sy = (this.cy - y) / this.focal
     return [FWD[1] + sy * UP[1], FWD[2] + sy * UP[2]]
   }
 
   /** 畫面上 (x 欄, y 列) 這一點的視線方向。 */
   ray(x: number, y: number): Vec3 {
     const [a, b] = this.rowDir(y)
-    return normalize([(x - this.W / 2) * this.dsx, a, b])
+    return normalize([(x - this.cx) * this.dsx, a, b])
+  }
+
+  /** 一點 p 投影到畫面上的位置（欄、列，連續的：格子 (i, j) 的範圍是 [i, i + 1) × [j, j + 1)）；在鏡頭後面是 null */
+  spot(cam: Vec3, p: Vec3): [number, number] | null {
+    const vx = p[0] - cam[0]
+    const vy = p[1] - cam[1]
+    const vz = p[2] - cam[2]
+    const zc = vy * FWD[1] + vz * FWD[2]
+    if (zc <= 1e-9) return null
+    const yc = vy * UP[1] + vz * UP[2]
+    return [this.cx + (vx / zc) * this.focal * ASPECT, this.cy - (yc / zc) * this.focal]
   }
 
   /** 一段兩端是 p0、p1、粗細 radius 的東西投影到畫面上，會蓋住哪些格子：[i0, i1, j0, j1]。 */
@@ -808,8 +849,8 @@ export class Frame {
       if (zc < 0.05) return null
       const yc = vy * UP[1] + vz * UP[2]
       const rr = (radius / zc) * this.focal * 1.15 + 1
-      const col = this.W / 2 + (vx / zc) * this.focal * ASPECT
-      const row = this.H / 2 - (yc / zc) * this.focal
+      const col = this.cx + (vx / zc) * this.focal * ASPECT
+      const row = this.cy - (yc / zc) * this.focal
       cols.push(col - rr * ASPECT, col + rr * ASPECT)
       rows.push(row - rr, row + rr)
     }
@@ -1030,7 +1071,7 @@ export function render(fr: Frame, view: View, tone = true): Grid {
       }
       for (let k = 0; k < SUB.length; k++) {
         // 跟 fr.ray(i + fx, j + fy) 一模一樣（同樣的運算順序），只是不配置陣列
-        const x = (i + SUB[k][0] - W / 2) * fr.dsx
+        const x = (i + SUB[k][0] - fr.cx) * fr.dsx
         const a = subA[k >> 1]
         const b = subB[k >> 1]
         const len = Math.sqrt(x * x + a * a + b * b)
@@ -1169,6 +1210,104 @@ export function put(grid: Grid, j: number, i: number, text: string, m: number = 
       if (tone) tone[r0 + i + 1] = -1
     }
     i += w
+  }
+}
+
+const ARROW_CHAR = 94 // '^'
+const ARROW_TONE = 247 // 灰階：比球道（大約 236～240）亮一截，又不會亮到發光
+
+/**
+ * 瞄準時在球道的 7 個箭頭上各疊一個 ^（網頁版才有，Python 版沒有）。
+ * 箭頭本身照 Python 版畫成球道上深色的三角形，但只有 25 公分長、又在 5 公尺外，手機上不到一列高，
+ * 常常只剩一兩個淡淡的缺口、甚至整個不見；疊一個字才看得出「這裡有一排箭頭」，可以拿來瞄。
+ * 只疊在看得到球道的格子（被球、瞄準線蓋住的就不疊）。render() 的輸出不變，跟 Python 版的比對不受影響。
+ */
+export function putArrows(grid: Grid, fr: Frame, cam: Vec3): void {
+  const { W, H, chars, tone, mat } = grid
+  const [ox, oy, oz] = cam
+  for (let k = 1; k <= 7; k++) {
+    const [x, z] = arrowSpot(k)
+    // 鏡頭只會移動、不會轉：投影到畫面上就是除以往前的距離
+    const dy = -oy
+    const dz = z - oz
+    const f = dy * FWD[1] + dz * FWD[2]
+    if (f <= 0) continue
+    const u = dy * UP[1] + dz * UP[2]
+    const i = Math.floor((x - ox) / f / fr.dsx + fr.cx)
+    const j = Math.floor(fr.cy - (u / f) * fr.focal)
+    if (i < 0 || i >= W || j < 0 || j >= H) continue
+    const idx = j * W + i
+    if ((mat[idx] & 0x7f) !== MAT.LANE) continue
+    chars[idx] = ARROW_CHAR
+    if (tone) tone[idx] = ARROW_TONE
+    mat[idx] = MAT.ARROW | LITERAL
+  }
+}
+
+const AIM_MARK = [94, 124] // '^'、'|'：疊成往上指的箭頭
+const AIM_MARK_TONE = 255
+
+/**
+ * 望遠小窗裡的瞄準點（網頁版才有）：地上的綠線（view.guide）照同一個方向一直延伸到 1 號瓶那一排，
+ * 在那一點前面一格（不蓋到瓶）疊一個綠色往上指的箭頭（^，下面一格是 |），看得出這條線會打到哪裡。
+ * 是直線的延伸，不管球會不會勾。
+ * 跟 putArrows() 一樣是 render() 之後才疊上去的。
+ */
+export function putAimMark(grid: Grid, fr: Frame, cam: Vec3, guide: View['guide']): void {
+  if (!guide) return
+  const [gx, gz, slope] = guide
+  const s = fr.spot(cam, [gx + slope * (LANE_LEN - gz), 0, LANE_LEN])
+  if (s === null) return
+  const i = Math.floor(s[0])
+  const j = Math.min(grid.H - 1, Math.floor(s[1]) + 1) // 小窗放大得少的話，球瓶前面可能不到一列，就畫在最下面那列
+  if (i < 0 || i >= grid.W || j < 0) return
+  for (let n = 0; n < AIM_MARK.length && j + n < grid.H; n++) {
+    const k = (j + n) * grid.W + i
+    grid.chars[k] = AIM_MARK[n]
+    if (grid.tone) grid.tone[k] = AIM_MARK_TONE
+    grid.mat[k] = MAT.GUIDE | LITERAL
+  }
+}
+
+/**
+ * 望遠小窗的 Frame（網頁版才有）：跟 fr 同一個鏡頭、焦距長 zoom 倍，畫成 W × H 格，
+ * 中心對著 fr 畫面上 (ci, cj) 那一點（欄、列，可以有小數）。
+ * 從同一個位置看出去，所以就是主畫面那一小塊放大 zoom 倍（透視完全一樣），像拿望遠鏡看；格子還是一樣大，細節多 zoom 倍。
+ */
+export function lensFrame(fr: Frame, W: number, H: number, zoom: number, ci: number, cj: number): Frame {
+  return new Frame(W, H, 0, { focal: fr.focal * zoom, cx: W / 2 - zoom * (ci - fr.cx), cy: H / 2 + zoom * (fr.cy - cj) })
+}
+
+const LENS_TONE = 244 // 小窗框的灰階（單色模式沒有）
+
+/**
+ * 把望遠小窗 inset 加一圈框蓋進 grid：框的左上角在 (i0, j0)，整塊佔 (inset.W + 2) × (inset.H + 2) 格；超出畫面的部分不畫。
+ * 小窗裡的字、灰階、mat 照抄（上色、光暈跟主畫面一樣）；框是 +、-、|。
+ */
+export function putInset(grid: Grid, inset: Grid, i0: number, j0: number): void {
+  const { W, H, chars, tone, mat } = grid
+  const w = inset.W + 2
+  const h = inset.H + 2
+  for (let dj = 0; dj < h; dj++) {
+    const j = j0 + dj
+    if (j < 0 || j >= H) continue
+    for (let di = 0; di < w; di++) {
+      const i = i0 + di
+      if (i < 0 || i >= W) continue
+      const idx = j * W + i
+      const edgeX = di === 0 || di === w - 1
+      const edgeY = dj === 0 || dj === h - 1
+      if (edgeX || edgeY) {
+        chars[idx] = edgeX && edgeY ? 43 : edgeY ? 45 : 124 // + - |
+        if (tone) tone[idx] = LENS_TONE
+        mat[idx] = MAT.LENS | LITERAL
+      } else {
+        const k = (dj - 1) * inset.W + di - 1
+        chars[idx] = inset.chars[k]
+        if (tone) tone[idx] = inset.tone ? inset.tone[k] : -1
+        mat[idx] = inset.mat[k]
+      }
+    }
   }
 }
 

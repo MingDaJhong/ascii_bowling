@@ -6,33 +6,54 @@
  *
  * 畫面一律佔滿整個螢幕，字疊在上面。版面（data-layout）只分橫、直：
  *   overlay   橫式：跟終端機版的位置差不多
- *   portrait  直式：鏡頭拉近（PORTRAIT_FIT），球瓶才不會太小；力道表矮一點
+ *   portrait  直式：鏡頭拉近（PORTRAIT_FIT），球瓶才不會太小；力道表矮一點。
+ *             手機直拿畫面小，平常只留瞄準要看的（站位、方向、瞄第幾支箭頭，放在下面說明的上面），
+ *             第幾格第幾球（記分表上有）、步驟（下面的說明有）、球種（寫在「換球」按鈕上）、球種說明（換球時的提示框有）、
+ *             瓶的小圖（望遠小窗看得到）收起來；右上角「⋮⋮⋮」按鈕（鍵盤按 I）可以全部打開
  *
  * 觸控（手機、平板）的操作：
  *   站位、方向  左右拖曳畫面調整，點一下確定
  *   力道        點一下出手；滾球中點一下跳過；看結果時點一下丟下一球
- *   按鈕        左下「返回」回上一步、右下「換球」；畫面設定（彩色／灰階／單色、光暈、CRT 濾鏡）、全螢幕、
+ *   按鈕        左下「返回」回上一步（看結果時換成「重播」）、右下「換球」（寫著現在的球種）、直拿時右上角「⋮⋮⋮」打開全部資訊；畫面設定（彩色／灰階／單色、光暈、CRT 濾鏡）、音效、慣用手、望遠小窗、全螢幕、
  *               重新開始、回主選單這些不常用的收在右上角的「選單」裡
  * 鍵盤的操作不變（core/game.ts 的 HELP）。拖曳、點擊、按鈕最後都轉成同樣的按鍵名稱交給 Game.handle()，遊戲本體不用改。
  * 這幾個鍵不交給 Game：
  *   Esc      打開、關掉「選單」（Game 裡 Esc 跟 Backspace 一樣是回上一步，網頁版回上一步只用 Backspace）；
  *            選單裡 ↑↓ 選擇、Enter 確定、Q 回主選單
- *   C、G、V  畫面設定是所有畫面共用的（platform/settings.ts，main.ts 處理），Game.tone 每一格照設定改
+ *   Z        望遠小窗開關
+ *   R        看結果時：球瓶區的慢動作重播（core/slowmo.ts）；重播中空白鍵、Enter、Esc、Backspace、點畫面都是結束重播
+ *   C、G、V、M  畫面、聲音設定是所有畫面共用的（platform/settings.ts，main.ts 處理），Game.tone 每一格照設定改
  *
  * 三種玩法共用這個畫面：自由練習（每一球都擺滿、不計分）、一般比賽（十格制計分，多一張記分表）、
  * 技術球（每一球都擺同一組瓶，見 core/spares.ts；記錄存在 platform/records.ts，選單多一項「換球瓶陣」）。
+ *
+ * 瞄準時的輔助：球道的箭頭上疊一個 ^（render.ts 的 putArrows()），左上角寫瞄準線經過第幾支箭頭（core/aim.ts）；
+ * 擺的瓶不到十支（一般比賽的第二球、技術球）時再畫一張瓶的小圖，手機上遠方的瓶只有一個字大，看不出剩哪幾支。
+ * 還有望遠小窗（core/lens.ts）：球瓶區放大 2～3.5 倍畫在主畫面裡，橫拿放在球道右邊、直拿放在右上角球瓶的上面，
+ * 小窗裡綠色的 ^ 是綠線延伸到 1 號瓶那一排的地方（render.ts 的 putAimMark()）；
+ * 不能被 HTML 的字擋住，所以可以放的範圍照字的位置量（lensAreaFor()），字的大小變了就重量。
+ * 直拿時球瓶上面要空出小窗的高度，畫面矮的話整個主畫面往下移幾列（measureLift()）。
+ * 慣用手（platform/player.ts）：左手的木板從左邊數，球種說明的左右也跟著換。
+ * 聲音：滾球、碰撞、大字的配樂由 shot-sound.ts 照播放的時間決定（platform/audio.ts 合成）。
  */
+import { aimTarget, shownBoard } from '../core/aim'
 import { BALL_TYPES } from '../core/balls'
 import { FreePlay, Game, HELP, SEED, meterText, resultText, type Phase, type ShotResult } from '../core/game'
 import { FRAMES, TenPin, score, scoreSheet, spareBanner, strikeStreak, strikeTitle, streakWord, techPoints } from '../core/match'
 import { PyRandom } from '../core/py'
-import { FIT_ASPECT, Frame, MAT, putBanner, render, type Grid } from '../core/render'
-import { BONUS, SpareChallenge, cleared, findSplit, type SpareSet } from '../core/spares'
+import { liftFrame, pinInset, portraitLift, type Inset, type LensArea } from '../core/lens'
+import { FIT_ASPECT, Frame, MAT, putAimMark, putArrows, putBanner, putInset, render, type Grid } from '../core/render'
+import { SLOW, SlowMo, canSlowMo } from '../core/slowmo'
+import { BONUS, SpareChallenge, bestShot, cleared, findSplit, type SpareSet } from '../core/spares'
+import { speaker, type Jingle } from '../platform/audio'
 import { bindButton, bindDrag, inputMode, onInputMode } from '../platform/input'
+import { HAND_NAME, player, toggleDetails, toggleHand, toggleLens } from '../platform/player'
 import { addSpareTry, setLastSpare, spareRecord } from '../platform/records'
 import { display } from '../platform/settings'
 import { DisplayButtons } from './display-buttons'
+import { pinArt } from './pin-art'
 import { BALL_COLORS, BOWLING_FIT, BOWLING_GLYPHS, BOWLING_SCREEN, PORTRAIT_FIT, isPortrait, type Navigate, type Scene } from './scene'
+import { ShotSound } from './shot-sound'
 import { Stage, h, setText, setVisible } from './stage'
 
 /** 觸控版的說明（鍵盤版的在 core/game.ts 的 HELP） */
@@ -44,20 +65,24 @@ const TOUCH_HELP: Record<Phase, string> = {
   result: '點畫面再丟一球',
 }
 
-/** 這個畫面會用到的按鍵（C、G、V 畫面設定在 main.ts）；up、down 是選單裡選項目用的 */
-const KEYS = ['left', 'right', 'up', 'down', 'space', 'enter', 'esc', 'backspace', 'tab', 'q']
+/** 這個畫面會用到的按鍵（C、G、V、M 畫面和聲音的設定在 main.ts）；up、down 是選單裡選項目用的 */
+const KEYS = ['left', 'right', 'up', 'down', 'space', 'enter', 'esc', 'backspace', 'tab', 'q', 'z', 'r', 'i', 'h']
 
 type Layout = 'overlay' | 'portrait'
 
 /** 換球的提示框顯示幾秒（之後淡掉） */
 const TOAST_TIME = 1.4
+const HINT_TIME = 4 // 技術球的提示框顯示幾秒
 const THINK_BUDGET = 4 // 出手後每一格最多花幾毫秒算球瓶區（見 Game.think()；60 fps 一格 16.7 ms）
 const STILL_AFTER = 1.5 // 球瓶停下來（記錄播完）幾秒後畫面就不會再變：STRIKE!、SPARE 大字最晚在這之前停止閃爍
+const SLOW_HOLD = 0.8 // 慢動作重播播完後，停在最後一格多久才回到結果
+const LOW_OVERLAP = 1 // 直拿時主畫面往下移，瞄準時的球底最多可以被下面的站位、瞄準的字蓋住幾列
+const METER_RESERVE = 84 // 橫拿時右邊留給力道表的寬（CSS 像素）；力道表出現時量到比較寬就改用量到的（望遠小窗不能跟它疊）
 
 /**
- * 拖多少像素算一步：站位一片板、方向 0.1 度。
+ * 慢慢拖的時候，多少像素算一步：站位一片板、方向 0.1 度。
  * 手機上至少 12、10 像素，手指放開時抖一下才不會跑掉；平板比較寬，一步也跟著變大。
- * 範圍不夠的話，放開再拖一次就好。
+ * 拖得快會加速（platform/input.ts 的 dragGain()），技術球比較寬的範圍一甩就到；範圍不夠的話，放開再拖一次就好。
  */
 function dragStep(phase: Phase, width: number): number {
   return phase === 'position' ? Math.max(12, width / 32) : Math.max(10, width / 60)
@@ -134,13 +159,16 @@ export class GameScene implements Scene {
   private sheetOf: { history: readonly unknown[]; n: number } | null = null // 記分表現在畫的是哪一份 history
   private toastItems: HTMLElement[] = BALL_TYPES.map((t) => h('span', { class: 'toast-item' }, t.name))
   private toastType = -1 // 提示框上寫的是哪一種球（跟 game.typeI 不一樣就是剛換過）
-  private toastUntil = 0 // 提示框顯示到什麼時候（秒）
+  private toastUntil = 0 // 換球的提示框顯示到什麼時候（秒）
+  private hintUntil = 0 // 技術球的提示框（hint()）顯示到什麼時候（秒）
   private popupOpen = false
   private popupItems: { el: HTMLElement; act: () => void }[] = [] // 選單裡的項目（照畫面上的順序），用鍵盤選
   private popupSel = 0 // 用鍵盤選到第幾個
   private restartArmed = false // 「重新開始這一局」按過一次了（要按兩次，免得不小心整局就沒了）
   private stage: Stage
   private fr: Frame | null = null
+  private lift = 0 // 直拿：主畫面往下移幾列（core/lens.ts 的 portraitLift()）
+  private liftDirty = true // 畫面大小變了，下次瞄準時要重量 lift
   private still: { key: string; fr: Frame; grid: Grid } | null = null // 畫面靜止時沿用的那一格（見 grid()）
   private layout: Layout | null = null
   private meterRows = 20
@@ -148,6 +176,14 @@ export class GameScene implements Scene {
   private ro: ResizeObserver
   private offMode: () => void
   private display = new DisplayButtons()
+  private rackShown: string | null = null // 瓶的小圖現在畫的是哪幾支（null = 沒顯示）
+  private sound = new ShotSound(speaker)
+  private lensArea: { fr: Frame; area: LensArea } | null = null // 望遠小窗可以放的範圍（null = 要重量）
+  private lensVer = 0 // 範圍重量過幾次（畫面靜止時沿用的那一格要跟著重畫）
+  private meterReserve = METER_RESERVE
+  private meterMeasured = false
+  private slow: { mo: SlowMo; fr: Frame; start: number } | null = null // 慢動作重播中
+  private slowSound = new ShotSound(speaker) // 重播用另一份：一般的播放記得大字的配樂放過了，重播完不會再放一次
 
   private el = {
     info: h('div', { class: 'info' }),
@@ -155,6 +191,8 @@ export class GameScene implements Scene {
     steps: h('div', { class: 'line' }),
     ball: h('div', { class: 'line' }),
     aim: h('div', { class: 'line' }),
+    target: h('div', { class: 'line' }),
+    rack: h('pre', { class: 'line rack-pins empty' }),
     shot: h('div', { class: 'line' }),
     status: h('span', { class: 'line' }),
     meter: h('div', { class: 'meter' }),
@@ -172,14 +210,21 @@ export class GameScene implements Scene {
     toastName: h('div', { class: 'toast-name' }),
     toastNote: h('div', { class: 'toast-note' }),
     note: h('div', { class: 'note line' }),
+    aimBox: h('div', { class: 'aimbox' }), // 直拿：站位、方向、瞄準（和打開全部資訊時的球種說明）放在下面說明的上面
     help: h('div', { class: 'help line' }),
     back: h('button', { class: 'btn corner corner-l touch-only' }, '返回'),
-    ballBtn: h('button', { class: 'btn corner corner-r touch-only' }, '換球'),
+    replayBtn: h('button', { class: 'btn corner corner-l touch-only' }, '重播'),
+    ballBtn: h('button', { class: 'btn corner corner-r touch-only ball-btn' }, h('span', { class: 'btn-sub' }, '換球')),
+    ballName: h('span'), // 「換球」按鈕上寫現在的球種（直拿時左上角不寫）
+    infoBtn: h('button', { class: 'btn small info-btn', 'aria-label': '顯示全部資訊' }, h('span', { class: 'dots' })),
     menuBtn: h('button', { class: 'btn small', 'aria-haspopup': 'dialog' }, '選單', h('span', { class: 'key key-only' }, 'Esc')),
     // 選單彈窗
     popup: h('div', { class: 'popup' }),
+    handItem: h('button', { class: 'btn' }),
+    lensItem: h('button', { class: 'btn' }, h('span'), h('span', { class: 'key key-only' }, 'Z')),
     fullItem: h('button', { class: 'btn' }),
     restartItem: h('button', { class: 'btn' }),
+    hintItem: h('button', { class: 'btn' }, '提示：最好的打法', h('span', { class: 'key key-only' }, 'H')),
     spareItem: h('button', { class: 'btn' }, '換球瓶陣'),
     homeItem: h('button', { class: 'btn' }, '回主選單', h('span', { class: 'key key-only' }, 'Q')),
     closeItem: h('button', { class: 'btn' }, '回到遊戲'),
@@ -190,6 +235,7 @@ export class GameScene implements Scene {
     this.spare = mode === 'spare' ? set : null
     this.game = new Game(new PyRandom(SEED), this.match ?? (this.spare ? new SpareChallenge(this.spare) : new FreePlay()))
     this.title = this.game.rules.name
+    this.game.hand = player.hand
     if (this.spare) {
       setLastSpare(this.spare.id)
       // 補中一般用直球（不會勾，比較好瞄）；想用別的球一樣按 Tab、「換球」
@@ -202,25 +248,27 @@ export class GameScene implements Scene {
     e.toast.append(e.toastHead, e.toastName, h('div', { class: 'toast-list' }, ...this.toastItems), e.toastNote)
     const d = this.display
     const panel = h('div', { class: 'popup-panel', role: 'dialog', 'aria-label': '選單' },
-      h('div', { class: 'popup-title' }, '選單'), d.look, h('div', { class: 'popup-row' }, d.glow, ...(d.crt ? [d.crt] : [])))
+      h('div', { class: 'popup-title' }, '選單'), d.look, h('div', { class: 'popup-row' }, d.glow, ...(d.crt ? [d.crt] : [])),
+      h('div', { class: 'popup-row' }, d.sound, e.handItem))
     const full = (): void => {
       if (document.fullscreenElement) void document.exitFullscreen()
       else void document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {})
       this.closePopup()
     }
-    const items = [...d.items]
+    const items = [...d.items, { el: e.handItem, act: () => this.switchHand() }, { el: e.lensItem, act: () => this.switchLens() }]
     if (document.fullscreenEnabled) items.push({ el: e.fullItem, act: full }) // iPhone 的 Safari 不能全螢幕（要「加入主畫面」）
     if (this.match) items.push({ el: e.restartItem, act: () => this.restart() })
-    if (this.spare) items.push({ el: e.spareItem, act: () => this.nav('#/spare') })
+    if (this.spare) items.push({ el: e.hintItem, act: () => this.hint() }, { el: e.spareItem, act: () => this.nav('#/spare') })
     items.push({ el: e.homeItem, act: () => this.nav('#/') }, { el: e.closeItem, act: () => this.closePopup() })
     this.popupItems = items
-    panel.append(...items.slice(d.items.length).map((it) => it.el), h('div', { class: 'popup-hint key-only' }, '↑↓ 選擇　Enter 確定　Esc 關掉'))
+    panel.append(...items.slice(d.items.length + 1).map((it) => it.el), h('div', { class: 'popup-hint key-only' }, '↑↓ 選擇　Enter 確定　Esc 關掉'))
     e.popup.append(panel)
-    e.info.append(e.steps, e.ball, e.aim, e.shot)
-    e.statusBox.append(e.status, e.menuBtn)
+    e.info.append(e.steps, e.ball, e.aim, e.target, e.rack, e.shot)
+    e.statusBox.append(e.status, e.infoBtn, e.menuBtn)
+    e.ballBtn.append(e.ballName)
     this.root = h('div', { class: `scene scene-game${this.match ? ' match' : ''}${this.spare ? ' spare' : ''}` },
       this.stage.el, e.info, e.statusBox,
-      e.meter, e.result, e.toast, e.note, e.help, e.back, e.ballBtn,
+      e.meter, e.result, e.toast, e.note, e.aimBox, e.help, e.back, e.replayBtn, e.ballBtn,
     )
     if (this.match) {
       // 記分表：每格上面是第幾格、中間是每一球的記號、下面是累計分數
@@ -239,11 +287,16 @@ export class GameScene implements Scene {
     const press = (key: string) => (when: number): void => this.press(key, when)
     bindButton(e.back, press('backspace'))
     bindButton(e.ballBtn, press('tab'))
+    bindButton(e.replayBtn, (when) => this.startSlow(when))
     bindButton(e.menuBtn, (when) => this.openPopup(when))
+    bindButton(e.handItem, () => this.switchHand())
+    bindButton(e.lensItem, () => this.switchLens())
+    bindButton(e.infoBtn, () => this.switchDetails())
     // 全螢幕要等手指放開（click）才能要求，瀏覽器規定的；所以不用 bindButton
     e.fullItem.tabIndex = -1
     e.fullItem.addEventListener('click', full)
     bindButton(e.restartItem, () => this.restart())
+    bindButton(e.hintItem, () => this.hint())
     bindButton(e.spareItem, () => this.nav('#/spare'))
     bindButton(e.homeItem, () => this.nav('#/'))
     bindButton(e.closeItem, () => this.closePopup())
@@ -258,12 +311,22 @@ export class GameScene implements Scene {
       tap: (when) => this.press('space', when),
     })
     this.root.addEventListener('contextmenu', (ev) => ev.preventDefault())
-    this.ro = new ResizeObserver(() => (this.meterDirty = true))
-    this.ro.observe(this.root)
+    // 畫面、左上的字、右上的狀態、記分表變大變小：力道表的高度、望遠小窗可以放的範圍都要重算
+    this.ro = new ResizeObserver(() => {
+      this.meterDirty = true
+      this.meterMeasured = false
+      this.lensArea = null
+      this.lensVer++
+    })
+    for (const el of [this.root, e.info, e.statusBox, ...(this.sheet ? [this.sheet] : [])]) this.ro.observe(el)
     this.offMode = onInputMode(() => (this.meterDirty = true))
   }
 
   private press(key: string, when: number): void {
+    if (this.slow) {
+      if (key === 'space' || key === 'enter' || key === 'backspace' || key === 'esc') this.stopSlow()
+      return // 重播中不操作遊戲
+    }
     const g = this.game
     const before = g.phase
     if (this.match && before === 'result' && (key === 'space' || key === 'enter') && this.match.over(g.history)) {
@@ -296,6 +359,14 @@ export class GameScene implements Scene {
 
   key(name: string, when: number, repeat: boolean): boolean {
     if (!KEYS.includes(name)) return false
+    if (name === 'z') {
+      if (!repeat) this.switchLens()
+      return true
+    }
+    if (name === 'i') {
+      if (!repeat && this.layout === 'portrait') this.switchDetails()
+      return this.layout === 'portrait'
+    }
     if (this.popupOpen) {
       // 選單開著的時候，不要操作到後面的遊戲
       if (name === 'up' || name === 'left') this.selectItem(this.popupSel - 1)
@@ -306,8 +377,23 @@ export class GameScene implements Scene {
       else if (name === 'q') this.nav('#/')
       return true
     }
+    if (name === 'esc' && this.slow) {
+      if (!repeat) this.stopSlow()
+      return true
+    }
     if (name === 'esc') {
       if (!repeat) this.openPopup(when)
+      return true
+    }
+    if (name === 'h') {
+      if (!repeat && this.spare) this.hint()
+      return this.spare !== null
+    }
+    if (name === 'r') {
+      if (!repeat) {
+        if (this.slow) this.stopSlow()
+        else this.startSlow(when)
+      }
       return true
     }
     // 按住不放：方向鍵可以一直移動；其他鍵只算一次（免得按住空白鍵就連續出手）
@@ -322,6 +408,8 @@ export class GameScene implements Scene {
     this.popupOpen = true
     this.restartArmed = false
     this.selectItem(0)
+    setText(e.handItem, `慣用手：${HAND_NAME[player.hand]}`)
+    this.lensText()
     setText(e.fullItem, document.fullscreenElement ? '離開全螢幕' : '全螢幕')
     setText(e.restartItem, '重新開始這一局')
     e.popup.classList.add('open')
@@ -337,6 +425,68 @@ export class GameScene implements Scene {
   private closePopup(): void {
     this.popupOpen = false
     this.el.popup.classList.remove('open')
+  }
+
+  /** 換慣用手（記下來，下次也是）。選單不關，看得到換成哪一隻手 */
+  private switchHand(): void {
+    toggleHand()
+    this.game.hand = player.hand
+    setText(this.el.handItem, `慣用手：${HAND_NAME[player.hand]}`)
+  }
+
+  /** 看結果時：球瓶區的慢動作重播（球沒碰到瓶就沒有） */
+  private startSlow(when: number): void {
+    const g = this.game
+    if (g.phase !== 'result' || this.slow || this.fr === null || !canSlowMo(g.replay)) return
+    this.slow = { mo: new SlowMo(g.replay!, this.fr), fr: this.fr, start: when }
+  }
+
+  private stopSlow(): void {
+    this.slow = null
+    this.slowSound.stop()
+  }
+
+  /**
+   * 技術球的提示：換成量出來最好的球種、站位和方向（core/spares.ts 的 BEST_R、BEST_L），
+   * 回到「站位」這一步，畫面中間跳出提示框寫要用多少力道、這樣丟大約解掉幾成。正在滾的話，下一球才用得到。
+   */
+  private hint(): void {
+    this.closePopup()
+    const g = this.game
+    const best = this.spare && bestShot(this.spare.id, player.hand)
+    if (!best) return
+    const [ball, power, board, aim, rate] = best
+    g.typeI = Math.max(0, BALL_TYPES.findIndex((t) => t.key === ball))
+    this.toastType = g.typeI // 換球的提示框不要跳
+    this.toastUntil = 0
+    g.board = board
+    g.aim = aim
+    while (g.phase === 'direction' || g.phase === 'power') g.handle('backspace', 0)
+    this.hintUntil = performance.now() / 1000 + HINT_TIME
+    const e = this.el
+    setText(e.toastHead, '提示')
+    setText(e.toastName, `站第 ${shownBoard(board, player.hand)} 片　${g.aimText()}`)
+    const how = `${g.ballType.name}、力道 ${Math.round(power * 100)}%${power < 1 ? ' 左右' : ''}`
+    const pct = rate < 1 ? rate.toFixed(1) : String(Math.round(rate))
+    setText(e.toastNote, rate < 0.5 ? `${how}：遊戲裡幾乎解不掉，這樣丟最常只剩一支` : `${how}：遊戲裡這樣丟大約解掉 ${pct}%`)
+  }
+
+  /** 望遠小窗開關（記下來，下次也是）。選單不關 */
+  private switchLens(): void {
+    toggleLens()
+    this.lensText()
+    this.liftDirty = true // 小窗關掉的話主畫面不用往下移
+  }
+
+  /** 直拿：全部的資訊打開、收起來；字的多少變了，小窗的位置、主畫面往下移幾列都要重量 */
+  private switchDetails(): void {
+    toggleDetails()
+    this.liftDirty = true
+  }
+
+  private lensText(): void {
+    setText(this.el.lensItem.firstChild as HTMLElement, `望遠小窗：${player.lens ? '開' : '關'}`)
+    this.el.lensItem.setAttribute('aria-pressed', String(player.lens))
   }
 
   /** 一般比賽：從第 1 格重新開始。要按兩次，免得不小心按到整局就沒了。 */
@@ -360,8 +510,16 @@ export class GameScene implements Scene {
       this.meterDirty = true
       this.fr = null // 直式、橫式的鏡頭不一樣，要重建
       // 狀態（第幾格第幾球）：橫式在右上角「選單」旁邊；直式太窄，會跟記分表撞在一起，改放左邊資訊的第一行
-      if (layout === 'portrait') this.el.info.prepend(this.el.status)
-      else this.el.statusBox.prepend(this.el.status)
+      // 直式的站位、方向、瞄準、球種說明放在下面說明的上面（上面要留給望遠小窗）；橫式放回原位
+      const e = this.el
+      if (layout === 'portrait') {
+        e.info.prepend(e.status)
+        e.aimBox.append(e.note, e.aim, e.target)
+      } else {
+        e.statusBox.prepend(e.status)
+        e.ball.after(e.aim, e.target)
+        e.aimBox.before(e.note)
+      }
     }
   }
 
@@ -376,9 +534,11 @@ export class GameScene implements Scene {
 
   frame(now: number): void {
     this.relayout()
-    if (this.stage.update() || this.fr === null) {
+    const resized = this.stage.update()
+    if (resized) this.liftDirty = true
+    if (resized || this.fr === null) {
       const { cols, rows } = this.stage.screen
-      if (cols > 0) this.fr = new Frame(cols, rows, this.layout === 'portrait' ? PORTRAIT_FIT : FIT_ASPECT)
+      if (cols > 0) this.fr = this.layout === 'portrait' ? liftFrame(cols, rows, PORTRAIT_FIT, this.lift) : new Frame(cols, rows, FIT_ASPECT)
     }
     if (this.fr === null) return
     this.fitMeter()
@@ -387,11 +547,62 @@ export class GameScene implements Scene {
     this.game.update(now)
     this.settle()
     this.record()
+    if (this.slow && (this.game.phase !== 'result' || now - this.slow.start > this.slow.mo.length + SLOW_HOLD)) this.stopSlow()
     this.game.tone = display.look !== 'mono'
     this.stage.screen.setColor(MAT.BALL, BALL_COLORS[this.game.ballType.key])
     this.stage.draw(this.grid(this.fr, now))
+    const sl = this.slow
+    if (sl) this.slowSound.update(sl.mo.replay, sl.mo.recTime(now - sl.start), null, SLOW)
+    else this.sound.update(this.game.replay, now - this.game.t0, this.bannerWord(now))
     this.updateHud(now)
     if (this.match) this.updateSheet()
+    if (this.liftDirty) this.measureLift()
+  }
+
+  /**
+   * 直拿：主畫面要往下移幾列，望遠小窗才放得下（core/lens.ts 的 portraitLift()）。
+   * 瞄準時量上面的字蓋到哪裡、下面的說明從哪裡開始；只在畫面大小變了之後量一次，
+   * 之後字換行、換成滾球時的字都不重算，畫面才不會跳上跳下。改了的話下一格重建 Frame。
+   */
+  private measureLift(): void {
+    const fr = this.fr
+    const phase = this.game.phase
+    if (fr === null || !(phase === 'position' || phase === 'direction' || phase === 'power')) return
+    this.liftDirty = false
+    const hud = this.layout === 'portrait' && player.lens ? this.portraitHud(fr) : null
+    const lift = hud ? portraitLift(fr.W, fr.H, PORTRAIT_FIT, this.portraitArea(fr, hud), hud.low, this.game.limits.boards) : 0
+    if (lift !== this.lift) {
+      this.lift = lift
+      this.fr = null
+    }
+  }
+
+  /**
+   * 直拿時 HTML 的字蓋到哪裡（格，連續的）：上面的記分表、「選單」蓋到第 top 列，左上的字（打開全部資訊、瓶的小圖、
+   * 出手後的球速）的右緣在第 left 欄（沒有字是 0），下面的站位、瞄準從第 low 列開始。
+   */
+  private portraitHud(fr: Frame): { top: number; left: number; low: number } | null {
+    const c = this.stage.screen.canvas.getBoundingClientRect()
+    if (c.width <= 0 || c.height <= 0) return null
+    const box = (el: Element): DOMRect | null => {
+      const r = el.getBoundingClientRect()
+      return r.width > 0 && r.height > 0 ? r : null
+    }
+    const e = this.el
+    const tops = [e.statusBox, ...(this.sheet ? [this.sheet] : [])].map((el) => box(el)?.bottom ?? c.top)
+    const rights = [...e.info.children].map((el) => box(el)?.right ?? c.left)
+    const lows = [...e.aimBox.children, e.help].map((el) => box(el)?.top ?? c.bottom)
+    const row = (y: number): number => ((y - c.top) / c.height) * fr.H
+    return {
+      top: row(Math.max(c.top, ...tops)),
+      left: ((Math.max(c.left, ...rights) - c.left) / c.width) * fr.W,
+      low: row(Math.min(c.bottom, ...lows)) + LOW_OVERLAP,
+    }
+  }
+
+  /** 直拿時望遠小窗可以放的範圍：記分表、「選單」下面，左上的字的右邊（隔一格） */
+  private portraitArea(fr: Frame, hud: { top: number; left: number }): LensArea {
+    return { left: hud.left > 0 ? Math.ceil(hud.left) + 1 : 0, right: fr.W, top: Math.ceil(hud.top), bottom: fr.H }
   }
 
   /**
@@ -399,20 +610,79 @@ export class GameScene implements Scene {
    * 不用重跑光線追蹤，stage.draw() 看到同一個 Grid 也不重傳、不重畫。玩家大部分時間都在瞄準，手機上可以省不少電。
    */
   private grid(fr: Frame, now: number): Grid {
+    const sl = this.slow
+    if (sl) {
+      // 慢動作重播：鏡頭的位置看畫面的形狀決定，畫面大小變了就重算
+      if (sl.fr !== fr) Object.assign(sl, { mo: new SlowMo(sl.mo.replay, fr), fr })
+      return render(fr, sl.mo.view(now - sl.start), this.game.tone)
+    }
     const key = this.stillKey(now)
     const s = this.still
     if (key !== null && s !== null && s.key === key && s.fr === fr) return s.grid
     const g = this.game
-    // 跟 Game.frame() 一樣，只是大字由這裡決定（多了 SPARE、DOUBLE、TURKEY!）
-    const grid = render(fr, g.view(now), g.tone)
+    // 跟 Game.frame() 一樣，只是大字由這裡決定（多了 SPARE、DOUBLE、TURKEY!）；瞄準時箭頭上疊 ^
+    const view = g.view(now)
+    const grid = render(fr, view, g.tone)
+    if (g.replay === null) {
+      putArrows(grid, fr, view.cam)
+      const ins = this.inset(fr, view.cam)
+      if (ins) {
+        const sub = render(ins.frame, view, g.tone)
+        putAimMark(sub, ins.frame, view.cam, view.guide)
+        putInset(grid, sub, ins.i0, ins.j0)
+      }
+    }
     const word = this.bannerWord(now)
     if (word) putBanner(grid, word, g.bannerRow(fr.H))
     this.still = key === null ? null : { key, fr, grid }
     return grid
   }
 
+  /** 瞄準時的望遠小窗：放多大、放在哪裡（關掉、放不下是 null） */
+  private inset(fr: Frame, cam: readonly [number, number, number]): Inset | null {
+    if (!player.lens) return null
+    const area = this.lensAreaFor(fr)
+    const place = this.layout === 'portrait' ? 'top' : 'side'
+    return area && pinInset(fr, [cam[0], cam[1], cam[2]], area, place, this.game.limits.boards)
+  }
+
+  /**
+   * 望遠小窗可以放的範圍（格）：不能蓋到 HTML 的字和按鈕。
+   *   直拿：放在右上角，記分表、「選單」的下面，左上的字的右邊；下緣在球瓶上面（core/lens.ts 的 topSpot()）
+   *   橫拿：放在右上角，「選單」的下面、力道表的左邊，下緣在下面的說明、「換球」按鈕的上面
+   * 量一次就記住，字的大小變了（ResizeObserver）才重量。
+   */
+  private lensAreaFor(fr: Frame): LensArea | null {
+    if (this.lensArea?.fr === fr) return this.lensArea.area
+    const c = this.stage.screen.canvas.getBoundingClientRect()
+    if (c.width <= 0 || c.height <= 0) return null
+    const cw = c.width / fr.W
+    const ch = c.height / fr.H
+    const row = (y: number): number => (y - c.top) / ch
+    const box = (el: HTMLElement): DOMRect | null => {
+      const r = el.getBoundingClientRect()
+      return r.width > 0 && r.height > 0 ? r : null
+    }
+    const e = this.el
+    let area: LensArea
+    if (this.layout === 'portrait') {
+      area = this.portraitArea(fr, this.portraitHud(fr)!)
+    } else {
+      const status = box(e.statusBox)
+      const lows = [e.note, e.help, e.ballBtn].map((el) => box(el)?.top ?? c.bottom)
+      area = {
+        left: 0,
+        right: Math.floor((c.width - this.meterReserve) / cw),
+        top: Math.ceil(row(status?.bottom ?? c.top)),
+        bottom: Math.floor(row(Math.min(...lows))),
+      }
+    }
+    this.lensArea = { fr, area }
+    return area
+  }
+
   /** 這一刻的大字：全倒時看連續幾次（DOUBLE、TURKEY!），補中是 SPARE；什麼時候出現、閃幾下都跟 STRIKE! 一樣 */
-  private bannerWord(now: number): string | null {
+  private bannerWord(now: number): Jingle | null {
     const g = this.game
     const word = g.bannerWord(now)
     if (word === 'STRIKE!') return streakWord(strikeStreak(g.history, g.result)) ?? word
@@ -428,7 +698,7 @@ export class GameScene implements Scene {
   private stillKey(now: number): string | null {
     const g = this.game
     const tone = g.tone ? 'tone' : 'mono'
-    if (g.replay === null) return `aim ${g.board} ${g.aim} ${g.typeI} ${g.rack.join(',')} ${tone}`
+    if (g.replay === null) return `aim ${g.board} ${g.aim} ${g.typeI} ${g.rack.join(',')} ${tone} ${player.lens} ${this.lensVer}`
     if (g.result !== null && now - g.t0 > g.replay.length + STILL_AFTER) return `end ${g.history.length} ${tone}`
     return null
   }
@@ -458,34 +728,52 @@ export class GameScene implements Scene {
     const phase = g.phase
     const keyboard = inputMode() === 'keyboard'
     const aiming = phase === 'position' || phase === 'direction' || phase === 'power'
-    setText(e.steps, aiming ? g.stepsText() : null)
-    setText(e.ball, aiming ? `球種：${g.ballType.name}${keyboard && phase !== 'power' ? '（Tab 換球）' : ''}` : null)
-    setText(e.aim, aiming ? `站位：第 ${g.board} 片板　方向：${g.aimText()}` : null)
+    // 直拿、沒打開全部資訊：只留瞄準要看的（見檔案開頭）
+    const brief = this.layout === 'portrait' && !player.details
+    setText(e.steps, aiming && !brief ? g.stepsText() : null)
+    const hand = player.hand
+    const left = hand === 'left' ? '・左手' : ''
+    setText(e.ball, aiming && !(brief && !keyboard) ? `球種：${g.ballType.name}${left}${keyboard && phase !== 'power' ? '（Tab 換球）' : ''}` : null)
+    setText(e.ballName, g.ballType.name)
+    setText(e.aim, aiming ? `站位：第 ${shownBoard(g.board, hand)} 片板　方向：${g.aimText()}` : null)
+    setText(e.target, aiming ? aimTarget(g.board, g.aim, hand) : null)
+    this.showRack(aiming && g.rack.length < 10 && !(brief && player.lens) ? g.rack : null)
     setText(e.shot, aiming ? null : g.shotText())
-    setText(e.status, g.rules.status(g.history))
+    setText(e.status, brief ? null : g.rules.status(g.history))
     // 站位時的說明：技術球寫這個陣型怎麼解，其他寫球種的特色（換球的提示框裡也有）
     const sp = this.spare
-    setText(e.note, phase !== 'position' ? null : sp ? `${sp.id}${sp.nick ? `（${sp.nick}）` : ''}：${sp.note}` : g.ballType.note)
+    setText(e.note, phase !== 'position' || brief ? null : sp ? `${sp.id}${sp.nick ? `（${sp.nick}）` : ''}：${sp.note}` : g.ballType.noteFor(hand))
+    e.infoBtn.setAttribute('aria-pressed', String(player.details))
 
     // 換球（Tab 或「換球」按鈕）：畫面中間跳出提示框，左上角的球種也亮一下；剛進畫面時不跳
     if (g.typeI !== this.toastType) {
       if (this.toastType >= 0) this.toastUntil = now + TOAST_TIME
+      this.hintUntil = 0 // 自己換了球，提示框就收起來
       this.toastType = g.typeI
       setText(e.toastHead, `換球　${g.typeI + 1} / ${BALL_TYPES.length}`)
       setText(e.toastName, g.ballType.name)
-      setText(e.toastNote, g.ballType.note)
+      setText(e.toastNote, g.ballType.noteFor(hand))
       this.toastItems.forEach((s, i) => s.classList.toggle('cur', i === g.typeI))
     }
-    const toast = now < this.toastUntil && (phase === 'position' || phase === 'direction')
+    const hinting = now < this.hintUntil && (phase === 'position' || phase === 'direction')
+    const toast = (now < this.toastUntil || hinting) && (phase === 'position' || phase === 'direction')
+    e.toast.classList.toggle('hint', hinting)
     e.toast.classList.toggle('show', toast)
     e.ball.classList.toggle('flash', toast)
+    e.ballName.classList.toggle('flash', toast) // 直拿時左上角不寫球種，改亮「換球」按鈕上的
     const over = this.match?.over(g.history) ?? false // 一般比賽打完 10 格了（看最後一球的結果時）
     const next = over ? '再來一局' : '丟下一球'
-    if (this.match && phase === 'result') setText(e.help, keyboard ? `空白鍵 ${next}　Esc 選單` : `點畫面${next}`)
+    const slowable = phase === 'result' && canSlowMo(g.replay)
+    const slowKey = slowable ? '　R 慢動作重播' : ''
+    if (this.slow) setText(e.help, keyboard ? `慢動作重播（${SLOW} 倍速）　空白鍵、R 結束` : `慢動作重播（${SLOW} 倍速）　點畫面結束`)
+    else if (this.match && phase === 'result') setText(e.help, keyboard ? `空白鍵 ${next}${slowKey}　Esc 選單` : `點畫面${next}`)
+    else if (phase === 'result') setText(e.help, keyboard ? `空白鍵 再丟一球${slowKey}　Esc 選單` : TOUCH_HELP[phase])
+    else if (this.spare && phase === 'position' && keyboard) setText(e.help, `${HELP[phase]}　H 提示`)
     else setText(e.help, keyboard ? HELP[phase] : TOUCH_HELP[phase])
 
     // 直式畫面窄，滾球、看結果時力道表會擋住右邊的瓶，所以只在抓力道時顯示（出手的球速左上角有寫）
-    const mv = this.layout === 'portrait' && phase !== 'power' ? null : g.meterValue(now)
+    // 慢動作重播時也收起來，不擋住畫面右邊的瓶
+    const mv = this.slow || (this.layout === 'portrait' && phase !== 'power') ? null : g.meterValue(now)
     setVisible(e.meter, mv !== null)
     if (mv) {
       const m = meterText(mv.p, this.meterRows, g.ballType, mv.last)
@@ -493,9 +781,19 @@ export class GameScene implements Scene {
       setText(e.meterPct, m.percent)
       setText(e.meterSpeed, m.speed)
       setText(e.meterLast, m.last)
+      if (!this.meterMeasured && this.layout === 'overlay') {
+        // 力道表第一次出現：量它實際多寬，比預留的寬的話，望遠小窗往左讓
+        this.meterMeasured = true
+        const w = this.stage.el.getBoundingClientRect().right - e.meter.getBoundingClientRect().left
+        if (w > this.meterReserve) {
+          this.meterReserve = w
+          this.lensArea = null
+          this.lensVer++
+        }
+      }
     }
 
-    const r = phase === 'result' ? g.result : null
+    const r = phase === 'result' && !this.slow ? g.result : null
     setVisible(e.result, r !== null)
     if (r) {
       const t = resultText(r)
@@ -519,6 +817,19 @@ export class GameScene implements Scene {
 
     setVisible(e.ballBtn, phase === 'position' || phase === 'direction')
     setVisible(e.back, phase === 'direction' || phase === 'power')
+    setVisible(e.replayBtn, slowable && !this.slow)
+  }
+
+  /** 瞄準時瓶的小圖：擺了哪幾支（pins 是 null 就不顯示）；有變才重畫（每一格都會呼叫） */
+  private showRack(pins: readonly number[] | null): void {
+    const key = pins === null ? null : pins.join(',')
+    if (key === this.rackShown) return
+    this.rackShown = key
+    const el = this.el.rack
+    el.classList.toggle('empty', pins === null)
+    if (pins === null) return
+    pinArt(el, pins)
+    el.setAttribute('aria-label', `剩下的瓶：${pins.map((p) => p + 1).join('、')} 號`)
   }
 
   /** 一般比賽：剛丟的這一球解掉了表上的 split（技術球），結果框的標題寫加幾分 */
@@ -555,6 +866,8 @@ export class GameScene implements Scene {
 
   destroy(): void {
     this.stage.destroy()
+    this.sound.stop()
+    this.slowSound.stop()
     this.ro.disconnect()
     this.offMode()
     this.display.destroy()

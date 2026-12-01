@@ -11,6 +11,10 @@
  *       key = 'REVERSE'; name = '反手曲球'; note = '...'
  *       axis: Range = [-58, -38]   // 沒寫到的數值（球速、轉速……）都沿用 HookBall 的
  *     }
+ *
+ * 左手（網頁版才有）：球道的油、瓶的位置、溝槽、擋板都左右對稱，所以左手就是右手的鏡像：
+ * throw() 傳 hand = 'left'，側旋、轉軸傾斜、出手的誤差全部左右反過來（亂數的取用順序不變）。
+ * 單手曲球的左手往右勾、反手曲球的左手往左勾；說明文字見 noteFor()。
  */
 import { Throw, jitter } from './physics'
 import { radians, type Rng } from './py'
@@ -31,6 +35,8 @@ export const POWER_SHAKE: Range = [0.6, 1.5] // 力道 0 → 1 時，上面的�
 export const REV_SPEED = 1.5
 
 export type Range = readonly [number, number]
+/** 慣用手（網頁版才有）：左手就是右手的鏡像，見 BallType.throw() */
+export type Hand = 'right' | 'left'
 /** 指孔：(方向, cos(角半徑)) */
 export type Hole = readonly [Vec3, number]
 
@@ -50,7 +56,8 @@ export const NO_THUMB = FINGER_HOLES.slice(0, 2) // 雙手打法不放拇指
 export class BallType {
   key = 'BALL' // 英文代號
   name = '球' // 中文名稱
-  note = '' // 一句話說明
+  note = '' // 一句話說明（右手）
+  noteLeft = '' // 左手的說明（左右相反的球種才要寫；空的就跟右手一樣）
   speed: Range = [4.2, 9.6] // 力道 0 → 1 對應的球速（m/s），大約 15～35 km/h
   rev: Range = [10.0, 14.0] // 全力時的轉速（rad/s，1 rad/s ≈ 9.5 rpm），力道小的時候比較慢（見 revScale()）
   revTrim = 1.0 // 網頁版的轉速再乘上多少（只有雙手球調低，見 TwoHandedBall）
@@ -74,8 +81,17 @@ export class BallType {
     return this.revTrim * Math.pow(this.speedAt(power) / this.speed[1], revSpeed)
   }
 
-  /** 用 power（0~1）的力道出手一次（含這一次出手的誤差）。亂數的使用順序跟 Python 版一樣；revSpeed 見 revScale()。 */
-  throw(power: number, rng: Rng, revSpeed = REV_SPEED): Throw {
+  /** 照慣用手的說明 */
+  noteFor(hand: Hand): string {
+    return hand === 'left' && this.noteLeft ? this.noteLeft : this.note
+  }
+
+  /**
+   * 用 power（0~1）的力道出手一次（含這一次出手的誤差）。亂數的使用順序跟 Python 版一樣；revSpeed 見 revScale()。
+   * hand = 'left' 是左手（網頁版才有）：亂數照同樣的順序取完，再把側旋、轉軸傾斜、出手的誤差左右反過來，
+   * 所以同一個種子，左手站在對面的木板、往相反的方向丟，球在球道上的路線剛好左右相反。
+   */
+  throw(power: number, rng: Rng, revSpeed = REV_SPEED, hand: Hand = 'right'): Throw {
     const [lo, hi] = POWER_SHAKE
     const k = this.control * (lo + (hi - lo) * Math.min(1.0, Math.max(0.0, power)))
     const speed = this.speedAt(power) * (1 + jitter(rng, RELEASE_SPEED * k))
@@ -85,6 +101,7 @@ export class BallType {
     const loft = rng.uniform(this.loft[0], this.loft[1])
     const dx = jitter(rng, RELEASE_X * k)
     const dangle = radians(jitter(rng, RELEASE_ANGLE * k))
+    if (hand === 'left') return new Throw(speed, rev, -radians(axis), -tilt, loft, -dx, -dangle)
     return new Throw(speed, rev, radians(axis), tilt, loft, dx, dangle)
   }
 }
@@ -93,6 +110,7 @@ export class UFOBall extends BallType {
   key = 'UFO'
   name = '飛碟球'
   note = '轉軸幾乎直立，球像陀螺一樣轉；球路直，尾段才往左勾幾片板（球速越慢勾越多）'
+  noteLeft = '轉軸幾乎直立，球像陀螺一樣轉；球路直，尾段才往右勾幾片板（球速越慢勾越多）'
   speed: Range = [3.8, 8.8]
   rev: Range = [42.0, 52.0]
   axis: Range = [18, 30]
@@ -113,6 +131,7 @@ export class HookBall extends BallType {
   key = 'HOOK'
   name = '單手曲球'
   note = '側旋很強，過了油會大幅往左勾；從右邊往外丟，讓它勾回口袋'
+  noteLeft = '側旋很強，過了油會大幅往右勾；從左邊往外丟，讓它勾回口袋（左手的口袋在 1、2 號瓶之間）'
   speed: Range = [4.6, 9.6]
   rev: Range = [28.0, 40.0]
   axis: Range = [38, 58]
@@ -123,6 +142,7 @@ export class ReverseHookBall extends HookBall {
   key = 'REVERSE'
   name = '反手曲球'
   note = '側旋跟一般曲球相反，過了油往右勾；站左邊、往左丟，讓它勾回 1、2 號瓶之間'
+  noteLeft = '側旋跟一般曲球相反，過了油往左勾；站右邊、往右丟，讓它勾回 1、3 號瓶之間'
   axis: Range = [-58, -38]
 }
 
@@ -130,6 +150,7 @@ export class TwoHandedBall extends HookBall {
   key = 'TWO-HAND'
   name = '雙手曲球'
   note = '雙手出手、不放拇指（球上只有兩個指孔），轉速很高，比單手曲球勾得更猛'
+  noteLeft = '' // 說明沒有寫方向，左右手一樣（不要沿用單手曲球的）
   rev: Range = [45.0, 58.0]
   // 網頁版調低兩成（全力時大約 340～440 rpm）：照原本的轉速，在這個物理模型裡勾得太多，力道不到 0.8 就怎麼瞄都打不進口袋
   revTrim = 0.8

@@ -24,8 +24,8 @@ export const BOWLING_FIT: FitOptions = { maxCols: 320, maxRows: 100, minCell: 5 
  */
 export const PORTRAIT_FIT = 1.7
 
-/** 保齡球畫面會用到的字：亮度字元、描邊字元、大字 */
-export const BOWLING_GLYPHS = ' .-:;+=cx*oXaO#@()/\\_'
+/** 保齡球畫面會用到的字：亮度字元、描邊字元、大字、箭頭上的 ^（render.ts 的 putArrows()） */
+export const BOWLING_GLYPHS = ' .-:;+=cx*oXaO#@()/\\_^|'
 
 /** 保齡球畫面的字型校正：亮度字元和它們原本假設的墨水量（照 Menlo 量的） */
 export const BOWLING_SCREEN: ScreenOptions = { ramp: CHARS, ink: INK }

@@ -1,7 +1,7 @@
 /**
- * 畫面的設定：彩色／灰階／單色、光暈、CRT 濾鏡。所有畫面共用，記在 localStorage（讀不到、寫不進去就用預設值）。
+ * 畫面和聲音的設定：彩色／灰階／單色、光暈、CRT 濾鏡、音效。所有畫面共用，記在 localStorage（讀不到、寫不進去就用預設值）。
  *
- *   鍵盤  C 換畫面（彩色 → 灰階 → 單色）、G 光暈、V CRT 濾鏡；每個畫面都能用（main.ts）
+ *   鍵盤  C 換畫面（彩色 → 灰階 → 單色）、G 光暈、V CRT 濾鏡、M 音效；每個畫面都能用（main.ts）
  *   觸控  遊戲右上角的「選單」、主選單下面的按鈕；自動示範的按鈕只換畫面
  *
  * 灰階、單色就是終端機版的兩種模式（render() 的 tone）；彩色是灰階再依東西上色。
@@ -16,10 +16,11 @@ interface Display {
   look: Look
   glow: boolean
   crt: boolean
+  sound: boolean // 音效（platform/audio.ts）
 }
 
 const KEY = 'ascii-bowling.display'
-export const display: Display = { look: 'color', glow: true, crt: true }
+export const display: Display = { look: 'color', glow: true, crt: true, sound: true }
 let crtChosen = false // 玩家自己選過 CRT 開或關（沒選過的話，太卡會自動關掉）
 const listeners = new Set<() => void>()
 
@@ -37,6 +38,7 @@ function load(): void {
   }
   if (s.look && LOOKS.includes(s.look)) display.look = s.look
   if (typeof s.glow === 'boolean') display.glow = s.glow
+  if (typeof s.sound === 'boolean') display.sound = s.sound
   if (typeof s.crt === 'boolean') {
     display.crt = s.crt
     crtChosen = true
@@ -45,7 +47,7 @@ function load(): void {
 
 function save(): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ look: display.look, glow: display.glow, crt: crtChosen ? display.crt : undefined }))
+    localStorage.setItem(KEY, JSON.stringify({ look: display.look, glow: display.glow, crt: crtChosen ? display.crt : undefined, sound: display.sound }))
   } catch {
     // 寫不進去就算了，只是下次要重選
   }
@@ -75,6 +77,11 @@ export function toggleGlow(): void {
 export function toggleCrt(): void {
   display.crt = !display.crt
   crtChosen = true
+  changed()
+}
+
+export function toggleSound(): void {
+  display.sound = !display.sound
   changed()
 }
 

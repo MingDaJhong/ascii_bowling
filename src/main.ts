@@ -13,8 +13,9 @@
 import './style.css'
 import { spareById } from './core/spares'
 import { FrameWatch, drawEvery } from './platform/calibrate'
+import { initAudio } from './platform/audio'
 import { eventTime, initInputMode, keyName } from './platform/input'
-import { cycleLook, toggleCrt, toggleGlow } from './platform/settings'
+import { cycleLook, toggleCrt, toggleGlow, toggleSound } from './platform/settings'
 import { getWebGL } from './platform/webgl'
 import { DemoScene } from './ui/demo-scene'
 import { GameScene } from './ui/game-scene'
@@ -49,14 +50,16 @@ function route(): void {
 }
 
 initInputMode()
+initAudio()
 addEventListener('hashchange', route)
 route()
 
-/** 畫面設定的鍵，每個畫面都一樣（畫面自己沒用掉才算）：C 彩色／灰階／單色、G 光暈、V CRT 濾鏡 */
+/** 畫面、聲音設定的鍵，每個畫面都一樣（畫面自己沒用掉才算）：C 彩色／灰階／單色、G 光暈、V CRT 濾鏡、M 音效 */
 function displayKey(name: string): boolean {
   if (name === 'c') cycleLook()
   else if (name === 'g') toggleGlow()
   else if (name === 'v' && getWebGL()) toggleCrt()
+  else if (name === 'm') toggleSound()
   else return false
   return true
 }

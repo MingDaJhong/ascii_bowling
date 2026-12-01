@@ -1,21 +1,21 @@
 /**
- * 網頁版自己改的物理（球瓶區的 3D 物理、外側比較短的油、轉速跟著力道變），沒有 Python 對照。
+ * 網頁版自己改的物理（球瓶區的 3D 物理、外側比較短的油、轉速跟著力道變、左手），沒有 Python 對照。
  * 還有遊戲出手後把球瓶區分好幾格算（Game.think()）：結果要跟一口氣算完一樣。
  * 先用幾個簡單的情境（只擺一支瓶）檢查行為像不像真的，再檢查整球模擬一定要成立的性質：
  * 瓶子不陷進地板、不互相穿過去、最後會停下來、同一個種子同一個結果、打進口袋大多全倒。
  * 全倒率跟 USBC 實測比是用 `pnpm carry`（給人看的數字，不是測試）。
  */
 import { describe, expect, it } from 'vitest'
-import { ballType } from '../src/core/balls'
+import { REV_SPEED, ballType } from '../src/core/balls'
 import { Z_AIM, searchShot } from '../src/core/demo'
 import { AIM_LIMIT, BOARD_RANGE, Game, RESULT_DELAY } from '../src/core/game'
 import {
-  Ball, MU_DRY, MU_OIL, OIL_LEN, PIN_CM, PinBody, PinDeck, SIM_DT, Throw, finish, floorDepth, muAt, pinRadius, play,
+  Ball, KNOCK, KNOCK_MIN, MU_DRY, MU_OIL, OIL_LEN, PIN_CM, PinBody, PinDeck, SIM_DT, Throw, approach, finish, floorDepth, muAt, pinRadius, play,
   type Approach, type Pose, type Recording,
 } from '../src/core/physics'
 import { PyRandom, radians } from '../src/core/py'
 import { Frame, render } from '../src/core/render'
-import { BALL_R, LANE_LEN, PIN_H, PIN_PROFILE, boardX } from '../src/core/world'
+import { BALL_R, DECK_Z, LANE_LEN, PIN_H, PIN_PROFILE, WALL_X, boardX } from '../src/core/world'
 
 const INCH = 0.0254
 
@@ -211,6 +211,29 @@ describe('整球', () => {
   })
 })
 
+describe('碰撞的記錄（音效用）', () => {
+  it('打到瓶：第一下是球撞瓶，就在第一次碰到瓶的時候；之後有瓶撞瓶、瓶倒在地上；照時間排', () => {
+    for (const [off, ang, seed] of [[2.5, 6, 11], [0.0, 0, 12], [4.0, 3, 13]]) {
+      const rec = play(rollIn(off, ang), OIL_LEN, new PyRandom(seed))!
+      const ks = rec.knocks
+      expect(ks[0][1]).toBe(KNOCK.BALL)
+      expect(Math.abs(ks[0][0] - rec.tHit!)).toBeLessThan(0.005)
+      for (let i = 1; i < ks.length; i++) expect(ks[i][0]).toBeGreaterThanOrEqual(ks[i - 1][0])
+      expect(ks.some((k) => k[1] === KNOCK.PIN)).toBe(true)
+      expect(ks.some((k) => k[1] === KNOCK.FLOOR)).toBe(true)
+      for (const [t, , j, x] of ks) {
+        expect(t).toBeLessThanOrEqual(rec.tEnd)
+        expect(j).toBeGreaterThanOrEqual(KNOCK_MIN)
+        expect(Math.abs(x)).toBeLessThanOrEqual(WALL_X + 0.05)
+      }
+    }
+  })
+
+  it('沒碰到瓶：站著的瓶不會一直發出聲音', () => {
+    expect(play(rollIn(-12, 0), OIL_LEN, new PyRandom(1), [2, 5, 9])!.knocks).toEqual([])
+  })
+})
+
 describe('油', () => {
   it('外側的油比較短：同一個距離，中間還在油上，外側已經咬住球道了', () => {
     expect(muAt(0.0, OIL_LEN - 1, OIL_LEN)).toBe(MU_OIL)
@@ -247,6 +270,51 @@ describe('球種', () => {
       }
       expect(hits, `${key} 力道 ${power}`).toBeGreaterThan(0)
     }
+  })
+})
+
+describe('左手', () => {
+  it('左手是右手的鏡像：同一個種子、對面的木板、相反的方向，球在球道上的路線剛好左右相反', () => {
+    for (const key of ['UFO', 'STRAIGHT', 'HOOK', 'TWO-HAND', 'REVERSE']) {
+      const bt = ballType(key)
+      const rr = new PyRandom(3)
+      const rl = new PyRandom(3)
+      const right = approach(bt.throw(0.7, rr).ball(boardX(12), radians(1.2)), OIL_LEN)
+      const left = approach(bt.throw(0.7, rl, REV_SPEED, 'left').ball(boardX(28), radians(-1.2)), OIL_LEN)
+      expect(left.balls.length, key).toBe(right.balls.length)
+      right.balls.forEach(([x, y, z], i) => {
+        expect(left.balls[i][0], key).toBeCloseTo(-x, 12)
+        expect(left.balls[i][1], key).toBeCloseTo(y, 12)
+        expect(left.balls[i][2], key).toBeCloseTo(z, 12)
+      })
+      expect(rl.random(), `${key}：亂數取用的次數一樣`).toBe(rr.random())
+    }
+  })
+
+  it('單手曲球：右手往左勾、左手往右勾', () => {
+    const hook = ballType('HOOK')
+    for (const [hand, sign] of [['right', 1], ['left', -1]] as const) {
+      const ball = hook.throw(0.8, new PyRandom(1), REV_SPEED, hand).ball(0, 0)
+      while (ball.z < LANE_LEN - 1) ball.step(SIM_DT, OIL_LEN)
+      expect(Math.sign(-ball.vx), hand).toBe(sign) // x 往右是正的，往左勾 vx < 0
+    }
+  })
+
+  it('Game.hand 改成左手，出手就是左手（球瓶區之前的路線跟右手左右相反）', () => {
+    const lane = (hand: 'right' | 'left') => {
+      const g = new Game(new PyRandom(5), null, () => 0)
+      g.typeI = 2 // 單手曲球
+      g.hand = hand
+      g.board = hand === 'right' ? 10 : 30
+      g.aim = hand === 'right' ? -0.5 : 0.5
+      g.release(0.8)
+      g.think()
+      return g.replay!.rec.balls.filter((b) => b[2] < DECK_Z - 0.5)
+    }
+    const right = lane('right')
+    const left = lane('left')
+    expect(left.length).toBe(right.length)
+    right.forEach(([x], i) => expect(left[i][0]).toBeCloseTo(-x, 12))
   })
 })
 

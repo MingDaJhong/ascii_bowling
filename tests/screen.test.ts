@@ -1,11 +1,25 @@
 /**
  * 網頁版才有的畫面輸出（沒有 Python 對照）：
  * - render() 的 Grid.mat：每一格畫的是什麼東西（上色、光暈用）；字元、灰階不受影響（render.test.ts 照樣跟 Python 比對）
+ * - putArrows()：瞄準時疊在箭頭上的 ^
+ * - 望遠小窗：lensFrame()、putInset()、小窗裡的瞄準箭頭 putAimMark()、core/lens.ts 的 pinInset()；直拿時主畫面往下移（liftFrame()、portraitLift()）
+ * - 觸控拖曳的加速（platform/input.ts 的 dragGain()）
+ * - 球瓶區的慢動作重播（core/slowmo.ts）：鏡頭擺在哪裡、播哪一段
  * - platform/calibrate.ts：字型的墨水量校正、光暈的模糊、量畫面卡不卡
  */
 import { describe, expect, it } from 'vitest'
-import { CHARS, Frame, INK, LITERAL, MAT, put, putBanner, render } from '../src/core/render'
+import { searchShot } from '../src/core/demo'
+import { SPARE_LIMITS } from '../src/core/spares'
+import { BOARD_RANGE, Game } from '../src/core/game'
+import { LENS_ZOOM, liftFrame, pinInset, portraitLift, type LensArea, type LensPlace } from '../src/core/lens'
+import { finish } from '../src/core/physics'
+import { PyRandom } from '../src/core/py'
+import { Replay, aimCamera } from '../src/core/replay'
+import { SLOW, SlowMo, canSlowMo } from '../src/core/slowmo'
+import { BALL_Z0, PIN_H, SPOTS, type Vec3 } from '../src/core/world'
+import { CHARS, Frame, Grid, INK, LITERAL, MAT, arrowSpot, lensFrame, put, putAimMark, putArrows, putBanner, putInset, render } from '../src/core/render'
 import { FrameWatch, INK_TOL, boxBlur, drawEvery, fitRamp } from '../src/platform/calibrate'
+import { dragGain } from '../src/platform/input'
 import data from './fixtures/render.json'
 import { toView, type JsonView } from './helpers'
 
@@ -60,6 +74,286 @@ describe('Grid.mat：每一格畫的是什麼', () => {
       const lines = grid.lines().slice(6, 11).join('')
       expect(lines.includes('#'), word).toBe(true)
     }
+  })
+})
+
+describe('箭頭上的 ^（putArrows）', () => {
+  /** 瞄準時的一格（站第 board 片、往 aim 度），疊上 ^ 之前、之後 */
+  function aim(W: number, H: number, board: number, aimDeg: number, guide: boolean) {
+    const g = new Game(new PyRandom(1), null, () => 0)
+    g.board = board
+    g.aim = aimDeg
+    const v = g.view(0)
+    if (!guide) v.guide = null
+    const fr = new Frame(W, H)
+    const grid = render(fr, v, true)
+    const before = { chars: grid.chars.slice(), tone: grid.tone!.slice(), mat: grid.mat.slice() }
+    putArrows(grid, fr, v.cam)
+    const changed = [...grid.chars.keys()].filter((i) => grid.chars[i] !== before.chars[i] || grid.mat[i] !== before.mat[i])
+    return { grid, before, changed }
+  }
+
+  it('7 支箭頭各疊一個 ^，只改那幾格；中間那支最遠', () => {
+    for (const [W, H] of [[168, 39], [78, 60], [320, 100]]) {
+      const { grid, before, changed } = aim(W, H, 20, 0, false)
+      expect(changed.length, `${W} × ${H}`).toBe(7)
+      for (const i of changed) {
+        expect(String.fromCharCode(grid.chars[i])).toBe('^')
+        expect(grid.mat[i]).toBe(MAT.ARROW | LITERAL)
+        expect(before.mat[i] & 0x7f).toBe(MAT.LANE)
+      }
+      // 從右到左是第 1～7 支（在畫面上從右到左），中間第 4 支最遠（列號最小）
+      const cells = changed.map((i) => [i % W, Math.floor(i / W)]).sort((a, b) => b[0] - a[0])
+      expect(cells[3][1]).toBe(Math.min(...cells.map((c) => c[1])))
+      expect(arrowSpot(1)[0]).toBeGreaterThan(0)
+    }
+  })
+
+  it('被瞄準線蓋住的那一支不疊（瞄準線比較重要）', () => {
+    const { grid, changed } = aim(168, 39, 20, 0, true)
+    expect(changed.length).toBe(6)
+    expect(changed.every((i) => grid.mat[i] === (MAT.ARROW | LITERAL))).toBe(true)
+  })
+})
+
+describe('望遠小窗', () => {
+  it('lensFrame：就是焦距長 3 倍的大畫面裁下來的一塊（視線一模一樣）', () => {
+    const fr = new Frame(80, 30, 0)
+    const big = new Frame(240, 90, 0) // 垂直視角固定，格子多 3 倍 = 焦距長 3 倍
+    const lens = lensFrame(fr, 40, 12, 3, 30, 10) // 小窗的中心對著主畫面的 (30, 10)：大畫面的 (90, 30)
+    const [di, dj] = [90 - 20, 30 - 6]
+    for (let j = 0; j < lens.H; j++) {
+      for (let i = 0; i < lens.W; i++) {
+        for (let c = 0; c < 3; c++) {
+          expect(lens.rays[3 * (j * lens.W + i) + c]).toBeCloseTo(big.rays[3 * ((j + dj) * big.W + i + di) + c], 12)
+        }
+      }
+    }
+    const p: [number, number, number] = [0.2, 0.1, 18.5]
+    const cam: [number, number, number] = [0.1, 0.5, -1.1]
+    const [u, v] = fr.spot(cam, p)!
+    const [U, V] = lens.spot(cam, p)!
+    expect(U).toBeCloseTo(20 + 3 * (u - 30), 9)
+    expect(V).toBeCloseTo(6 + 3 * (v - 10), 9)
+  })
+
+  it('putInset：加一圈框，裡面照抄小窗，超出畫面的不畫', () => {
+    const grid = new Grid(10, 6, true)
+    const inset = new Grid(3, 2, true)
+    inset.chars.fill(64) // @
+    inset.mat.fill(MAT.PIN)
+    inset.tone!.fill(250)
+    putInset(grid, inset, 6, 3) // 整塊 5 × 4，右邊、下面各超出一格
+    expect(grid.lines()).toEqual([
+      '          ',
+      '          ',
+      '          ',
+      '      +---',
+      '      |@@@',
+      '      |@@@',
+    ])
+    expect(grid.mat[4 * 10 + 7]).toBe(MAT.PIN)
+    expect(grid.tone![4 * 10 + 7]).toBe(250)
+    expect(grid.mat[3 * 10 + 6]).toBe(MAT.LENS | LITERAL)
+  })
+
+  /** 瞄準時的主畫面和小窗（站第 board 片） */
+  function aimShot(
+    W: number, H: number, fit: number, board: number, area: LensArea, place: LensPlace, aim = 0,
+    boards: readonly [number, number] = BOARD_RANGE,
+  ) {
+    const g = new Game(new PyRandom(1), null, () => 0)
+    g.board = board
+    g.aim = aim
+    const v = g.view(0)
+    const fr = new Frame(W, H, fit)
+    const grid = render(fr, v, true)
+    putArrows(grid, fr, v.cam)
+    return { fr, v, grid, ins: pinInset(fr, v.cam, area, place, boards) }
+  }
+
+  const CASES: [number, number, number, LensArea, LensPlace][] = [
+    [168, 39, 2.6, { left: 0, right: 153, top: 5, bottom: 31 }, 'side'], // 手機橫拿
+    [320, 100, 2.6, { left: 0, right: 300, top: 6, bottom: 85 }, 'side'], // 桌機
+    [78, 84, 1.7, { left: 0, right: 78, top: 6, bottom: 84 }, 'top'], // 手機直拿（記分表下面）
+  ]
+
+  // 一般的站位範圍、技術球比較寬的範圍（站到最邊邊時鏡頭跟著移得比較遠）
+  const RANGES: (readonly [number, number])[] = [BOARD_RANGE, SPARE_LIMITS.boards]
+  const edges = (r: readonly [number, number]): number[] => [r[0], 20, r[1]]
+
+  it('放得下：在範圍裡、放大 1.6 倍以上；換站位時框不動', () => {
+    for (const [W, H, fit, area, place] of CASES) for (const range of RANGES) {
+      const spots = new Set<string>()
+      for (let b = range[0]; b <= range[1]; b += 2) {
+        const { ins } = aimShot(W, H, fit, b, area, place, 0, range)
+        expect(ins, `${W} × ${H} 站位 ${range.join('～')}`).not.toBeNull()
+        const { i0, j0, frame, zoom } = ins!
+        expect(zoom).toBeGreaterThanOrEqual(1.6)
+        expect(i0).toBeGreaterThanOrEqual(area.left)
+        expect(i0 + frame.W + 2).toBeLessThanOrEqual(area.right)
+        expect(j0).toBeGreaterThanOrEqual(area.top)
+        expect(j0 + frame.H + 2).toBeLessThanOrEqual(area.bottom)
+        spots.add(`${i0} ${j0} ${frame.W} ${frame.H}`)
+      }
+      expect(spots.size, `${W} × ${H}`).toBe(1)
+    }
+  })
+
+  it('不會蓋到球道、球瓶、箭頭上的 ^（直拿在球瓶上面）', () => {
+    const IMPORTANT: number[] = [MAT.LANE, MAT.ARROW, MAT.GUIDE, MAT.PIN, MAT.STRIPE, MAT.BALL, MAT.DECK]
+    for (const [W, H, fit, area, place] of CASES) for (const range of RANGES) {
+      for (const b of edges(range)) {
+        const { grid, ins } = aimShot(W, H, fit, b, area, place, 0, range)
+        const { i0, j0, frame } = ins!
+        const under: number[] = []
+        for (let j = j0; j < j0 + frame.H + 2; j++) for (let i = i0; i < i0 + frame.W + 2; i++) under.push(grid.mat[j * W + i] & 0x7f)
+        const label = `${W} × ${H} 第 ${b} 片`
+        expect(under.filter((m) => IMPORTANT.includes(m)), label).toEqual([])
+      }
+    }
+  })
+
+  it('小窗裡的球瓶在正中間，比主畫面大好幾倍', () => {
+    for (const [W, H, fit, area, place] of CASES) for (const range of RANGES) {
+      for (const b of edges(range)) {
+        const { fr, v, grid, ins } = aimShot(W, H, fit, b, area, place, 0, range)
+        const small = render(ins!.frame, v, true)
+        const pinsAt = (g: Grid): number[] => [...g.mat.keys()].filter((k) => (g.mat[k] & 0x7f) === MAT.PIN)
+        const cols = pinsAt(small).map((k) => k % small.W)
+        const mid = (Math.min(...cols) + Math.max(...cols) + 1) / 2
+        expect(Math.abs(mid - small.W / 2), `${W} × ${H} 第 ${b} 片`).toBeLessThan(small.W * 0.08)
+        expect(pinsAt(small).length / pinsAt(grid).length).toBeGreaterThan(ins!.zoom * ins!.zoom * 0.6)
+        expect(fr.W).toBe(W)
+      }
+    }
+  })
+
+  it('範圍太小就不畫', () => {
+    expect(aimShot(168, 39, 2.6, 20, { left: 0, right: 130, top: 5, bottom: 31 }, 'side').ins).toBeNull()
+    expect(aimShot(78, 84, 1.7, 20, { left: 0, right: 78, top: 20, bottom: 84 }, 'top').ins).toBeNull()
+    expect(aimShot(78, 84, 1.7, 20, { left: 60, right: 78, top: 6, bottom: 84 }, 'top').ins).toBeNull()
+  })
+
+  it('瞄準箭頭：綠線延伸到 1 號瓶那一排的地方，畫在瓶前面、不蓋到瓶；方向偏了箭頭跟著偏', () => {
+    const area: LensArea = { left: 0, right: 78, top: 6, bottom: 84 }
+    const markAt = (board: number, aim: number): [number, number] => {
+      const { v, ins } = aimShot(78, 84, 1.7, board, area, 'top', aim)
+      const sub = render(ins!.frame, v, true)
+      const before = sub.mat.slice()
+      putAimMark(sub, ins!.frame, v.cam, v.guide)
+      const marks = [...sub.mat.keys()].filter((k) => sub.mat[k] === (MAT.GUIDE | LITERAL))
+      expect(marks.length).toBeGreaterThan(0)
+      for (const k of marks) expect(before[k] & 0x7f).not.toBe(MAT.PIN)
+      const top = Math.min(...marks)
+      expect(String.fromCharCode(sub.chars[top])).toBe('^')
+      // 箭頭正上方就是那條線在 1 號瓶那一排的位置
+      const [gx, gz, slope] = v.guide!
+      const s = ins!.frame.spot(v.cam, [gx + slope * (18.29 - gz), 0, 18.29])!
+      expect(top % sub.W).toBe(Math.floor(s[0]))
+      return [top % sub.W, Math.floor(top / sub.W)]
+    }
+    const [straight] = markAt(20, 0)
+    const [right] = markAt(20, 1)
+    const [left] = markAt(20, -1)
+    expect(right).toBeGreaterThan(straight)
+    expect(left).toBeLessThan(straight)
+    expect(markAt(20, 0)[1]).toBeLessThan(aimShot(78, 84, 1.7, 20, area, 'top').ins!.frame.H) // 在小窗裡
+  })
+
+  it('沒有綠線（出手後）就不畫', () => {
+    const grid = new Grid(10, 5, true)
+    const fr = new Frame(10, 5, 1.7)
+    putAimMark(grid, fr, aimCamera(0), null)
+    expect(grid.mat.every((m) => m === 0)).toBe(true)
+  })
+
+  it('liftFrame：整個畫面往下移幾列，左右、大小不變', () => {
+    const fr = new Frame(78, 66, 1.7)
+    expect(liftFrame(78, 66, 1.7, 0)).toEqual(fr)
+    const up = liftFrame(78, 66, 1.7, 5)
+    const cam = aimCamera(0)
+    for (const p of [[0, 0, 18.3], [0.5, 0.38, 19], [-0.3, 0, 5], [0, 0.1, BALL_Z0]] as Vec3[]) {
+      const [u, v] = fr.spot(cam, p)!
+      const [u2, v2] = up.spot(cam, p)!
+      expect(u2).toBeCloseTo(u, 9)
+      expect(v2).toBeCloseTo(v + 5, 9)
+    }
+  })
+
+  describe('直拿時主畫面往下移，讓出位置給小窗（portraitLift）', () => {
+    const area = (W: number, H: number, left = 0): LensArea => ({ left, right: W, top: 6, bottom: H }) // 記分表下面
+    const zoomAt = (W: number, H: number, lift: number, left = 0): number =>
+      pinInset(liftFrame(W, H, 1.7, lift), aimCamera(0), area(W, H, left), 'top')?.zoom ?? 0
+    const ballBottom = (W: number, H: number, lift: number): number => liftFrame(W, H, 1.7, lift).spot(aimCamera(0), [0, 0, BALL_Z0])![1]
+
+    it('畫面夠高（模擬器的 390 × 844）就不移，跟原本一樣', () => {
+      expect(portraitLift(78, 84, 1.7, area(78, 84), 80)).toBe(0)
+    })
+
+    it('手機瀏覽器（390 × 664，上下有工具列）：移幾列，球瓶上面就放得下最大倍率的小窗', () => {
+      expect(zoomAt(78, 66, 0)).toBeLessThan(2.5)
+      const lift = portraitLift(78, 66, 1.7, area(78, 66), 61)
+      expect(lift).toBeGreaterThan(0)
+      expect(zoomAt(78, 66, lift)).toBeCloseTo(LENS_ZOOM, 9)
+      expect(zoomAt(78, 66, lift - 1)).toBeLessThan(LENS_ZOOM) // 只移需要的
+      expect(ballBottom(78, 66, lift)).toBeLessThanOrEqual(61)
+    })
+
+    it('下面不夠的話移到球底碰到下面的字為止', () => {
+      const lift = portraitLift(78, 66, 1.7, area(78, 66), 58)
+      expect(ballBottom(78, 66, lift)).toBeLessThanOrEqual(58)
+      expect(ballBottom(78, 66, lift + 1)).toBeGreaterThan(58)
+      expect(zoomAt(78, 66, lift)).toBeGreaterThan(zoomAt(78, 66, 0))
+      expect(zoomAt(78, 66, lift)).toBeLessThan(LENS_ZOOM)
+    })
+
+    it('左邊有字、小窗被寬度卡住的話，移到小窗不會再變大就停', () => {
+      const lift = portraitLift(78, 66, 1.7, area(78, 66, 40), 61)
+      const best = zoomAt(78, 66, lift, 40)
+      expect(best).toBeLessThan(LENS_ZOOM)
+      if (lift > 0) expect(zoomAt(78, 66, lift - 1, 40)).toBeLessThan(best)
+      for (let k = lift + 1; ballBottom(78, 66, k) <= 61; k++) expect(zoomAt(78, 66, k, 40)).toBeLessThanOrEqual(best + 1e-9)
+    })
+  })
+})
+
+describe('球瓶區的慢動作重播', () => {
+  const shot = finish(searchShot(new PyRandom(3))) // 一次全倒
+  const rec = shot.replay.rec
+
+  it('播第一次碰到瓶之前一點，到最後一支瓶倒下之後；放慢 SLOW 倍', () => {
+    const mo = new SlowMo(shot.replay, new Frame(168, 39))
+    expect(mo.from).toBeLessThan(rec.tHit!)
+    expect(mo.to).toBeGreaterThan(rec.tDown!)
+    expect(mo.length).toBeCloseTo((mo.to - mo.from) / SLOW, 9)
+    expect(mo.recTime(0)).toBe(mo.from)
+    expect(mo.recTime(mo.length + 5)).toBe(mo.to)
+  })
+
+  it('十支瓶都在畫面裡（直拿的畫面窄，鏡頭往後退）；看得到球撞進去', () => {
+    for (const [W, H, fit] of [[168, 39, 2.6], [78, 60, 1.7], [320, 100, 2.6]]) {
+      const fr = new Frame(W, H, fit)
+      const mo = new SlowMo(shot.replay, fr)
+      for (const [x, z] of SPOTS) {
+        for (const y of [0, PIN_H]) {
+          const [u, v] = fr.spot(mo.cam, [x, y, z])!
+          expect(u, `${W} × ${H}`).toBeGreaterThan(0)
+          expect(u, `${W} × ${H}`).toBeLessThan(W)
+          expect(v, `${W} × ${H}`).toBeGreaterThan(0)
+          expect(v, `${W} × ${H}`).toBeLessThan(H)
+        }
+      }
+      const hit = (rec.tHit! - mo.from) / SLOW
+      const ball = render(fr, mo.view(hit), true).mat.filter((m) => (m & 0x7f) === MAT.BALL).length
+      expect(ball, `${W} × ${H}`).toBeGreaterThan(20)
+    }
+  })
+
+  it('球沒碰到瓶就沒有重播', () => {
+    expect(canSlowMo(shot.replay)).toBe(true)
+    expect(canSlowMo(null)).toBe(false)
+    expect(canSlowMo(new Replay({ ...rec, tHit: null }, shot.ballType))).toBe(false)
   })
 })
 
@@ -149,5 +443,15 @@ describe('量畫面卡不卡（FrameWatch）', () => {
     expect(w.median()).toBe(50)
     w.clear()
     expect(w.median()).toBe(0)
+  })
+})
+
+describe('觸控拖曳的加速（dragGain）', () => {
+  it('慢慢拖不加速，拖得越快一步走越遠，有上限', () => {
+    expect(dragGain(0)).toBe(1)
+    expect(dragGain(0.3)).toBe(1) // 慢慢對準
+    expect(dragGain(1)).toBeGreaterThan(dragGain(0.6))
+    expect(dragGain(1.5)).toBeGreaterThan(2.5) // 快速一甩
+    expect(dragGain(100)).toBe(4)
   })
 })

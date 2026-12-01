@@ -1,14 +1,15 @@
 /**
  * 技術球：做好的球瓶陣模板，挑一個一直練。（網頁版才有，Python 版沒有；測試在 tests/spares.test.ts）
  *
- * 照 game.ts 的 Rules 介面實作（每一球都擺同一組瓶），Game 本身不用改。
+ * 照 game.ts 的 Rules 介面實作：每一球都擺同一組瓶，站位、方向的範圍比一般的玩法寬（SPARE_LIMITS）。
  * 一般比賽也用這張表：第一球打剩的瓶跟表上哪一個 split 一樣，第二球解掉就另外加分（正式的分數不變，見 match.ts）。
  *
  * 職業選手的解掉率（real）：Slate 2015 年分析 PBA 從 2003 年起有逐格記錄的比賽（約 44.7 萬格、18 萬次補中機會），
  * 只列出至少出現 50 次的球瓶陣；這裡只寫那篇文章有公布數字的。7-10 是 0.7%、4-6 是 1.8%，
  * 所以這些陣型在遊戲裡也應該「幾乎解不掉，但不是不可能」（pnpm carry spares 量）。
  */
-import type { Rules, ShotResult } from './game'
+import type { Hand } from './balls'
+import type { AimLimits, Rules, ShotResult } from './game'
 
 export interface SpareSet {
   id: string // 用瓶號寫的名字，也是網址（#/spare/7-10）
@@ -66,12 +67,12 @@ const set = (id: string, level: SpareSet['level'], nick: string, note: string, r
  *   入門 八成以上、普通 兩成到八成、困難 3% 到兩成、幾乎不可能 不到 3%（職業選手在比賽裡也都不到 3%）
  */
 export const SPARES: readonly SpareSet[] = [
-  // 入門：補中的基本功（遊戲裡最好的打法 82～99%）
+  // 入門：補中的基本功（遊戲裡最好的打法 83～100%）
   set('10', 1, '', '右手球員最常剩、也最常漏的一支：從左邊斜斜丟過去'),
   set('7', 1, '', '左邊角落的一支：從右邊斜斜丟過去', 95),
   set('2-4-5-8', 1, 'Bucket', '四支擠成一個菱形，打 2 號瓶的正面'),
   set('3-5-6-9', 1, 'Bucket', '右邊的菱形，打 3 號瓶的正面'),
-  // 普通（22～69%）
+  // 普通（24～74%）
   set('1-2-10', 2, 'Washout', '1 號瓶還在，不算 split：從 1、2 號瓶的左邊打進去，讓瓶飛去撞 10 號'),
   set('3-10', 2, 'Baby split', '中間隔一支 6 號瓶：打在兩支中間'),
   set('2-7', 2, 'Baby split', '中間隔一支 4 號瓶：打在兩支中間'),
@@ -79,7 +80,7 @@ export const SPARES: readonly SpareSet[] = [
   set('2-10', 2, '', '打 2 號瓶的左邊，讓它往右斜斜飛過去撞 10 號'),
   set('5-7', 2, 'Dime store', '打 5 號瓶的右邊，讓它往左飛去撞 7 號'),
   set('5-10', 2, 'Dime store', '打 5 號瓶的左邊，讓它往右飛去撞 10 號'),
-  // 困難（5～7%）：要讓一支瓶飛過去撞另一支
+  // 困難（6～8%）：要讓一支瓶飛過去撞另一支
   set('4-7-10', 3, '', '4、7 號一起打掉，10 號要靠瓶子飛過去'),
   set('6-7-10', 3, '', '6、10 號一起打掉，7 號要靠瓶子飛過去'),
   // 幾乎不可能：同一排的 split，瓶要橫著滑過去
@@ -91,6 +92,63 @@ export const SPARES: readonly SpareSet[] = [
   set('4-6-7-8-10', 4, 'Greek church', '左邊三支、右邊兩支', 1.3),
   set('4-6-7-9-10', 4, 'Greek church', '左邊兩支、右邊三支：職業比賽裡最難解的陣型', 0.3),
 ]
+
+/** 遊戲裡最好的打法：[球種（BallType.key）, 力道, 站第幾片（從右邊數，跟 Game.board 一樣）, 方向（度，往右為正）, 這樣丟解掉幾 %] */
+export type Best = readonly [string, number, number, number, number]
+
+/**
+ * 每個球瓶陣在遊戲裡最好的打法（技術球選單的「提示」）：pnpm carry spares 量的（直球、力道 0.8、含出手誤差，最好的那組丟 400 球）。
+ * 解掉 0% 的（同一排的 split）是「最常只剩一支」的打法。BEST_R 是右手、BEST_L 是左手（HAND=L）。
+ * 物理、球改了要重跑，把輸出最後的「提示」那段貼過來；換別的球種、力道量（BALL=HOOK POWER=1）比較好的話，也可以貼那一行。
+ */
+export const BEST_R: Record<string, Best> = {
+  '10': ['STRAIGHT', 0.8, 36, 2.6, 99.0],
+  '7': ['STRAIGHT', 0.8, 9, -2.2, 100.0],
+  '2-4-5-8': ['STRAIGHT', 0.8, 14, -1.0, 83.0],
+  '3-5-6-9': ['STRAIGHT', 0.8, 29, 1.2, 82.8],
+  '1-2-10': ['STRAIGHT', 0.8, 33, 0.8, 46.0],
+  '3-10': ['STRAIGHT', 0.8, 24, 1.2, 73.8],
+  '2-7': ['STRAIGHT', 0.8, 3, -2.2, 67.8],
+  '3-7': ['STRAIGHT', 0.8, 12, 0.2, 28.8],
+  '2-10': ['STRAIGHT', 0.8, 8, -2.0, 28.8],
+  '5-7': ['STRAIGHT', 0.8, 34, 1.6, 24.3],
+  '5-10': ['STRAIGHT', 0.8, 33, 0.6, 26.5],
+  '4-7-10': ['STRAIGHT', 0.8, 27, -0.8, 6.0],
+  '6-7-10': ['STRAIGHT', 0.8, 13, 0.8, 6.5],
+  '8-10': ['STRAIGHT', 0.8, 11, -1.2, 0.0],
+  '7-9': ['STRAIGHT', 0.8, 5, -0.8, 0.0],
+  '4-6': ['STRAIGHT', 0.8, 31, 0.0, 0.0],
+  '4-6-7-10': ['STRAIGHT', 0.8, 2, -3.0, 0.0],
+  '7-10': ['STRAIGHT', 0.8, 7, -2.4, 0.0],
+  '4-6-7-8-10': ['STRAIGHT', 0.8, 18, 1.0, 0.0],
+  '4-6-7-9-10': ['STRAIGHT', 0.8, 30, 2.2, 0.3],
+}
+export const BEST_L: Record<string, Best> = {
+  '10': ['STRAIGHT', 0.8, 29, 2.0, 98.8],
+  '7': ['STRAIGHT', 0.8, 9, -2.2, 99.0],
+  '2-4-5-8': ['STRAIGHT', 0.8, 35, 0.8, 83.0],
+  '3-5-6-9': ['STRAIGHT', 0.8, 12, -0.2, 81.5],
+  '1-2-10': ['STRAIGHT', 0.8, 30, 0.6, 43.8],
+  '3-10': ['STRAIGHT', 0.8, 29, 1.6, 68.5],
+  '2-7': ['STRAIGHT', 0.8, 13, -1.4, 70.5],
+  '3-7': ['STRAIGHT', 0.8, 10, 0.0, 27.0],
+  '2-10': ['STRAIGHT', 0.8, 31, 0.0, 28.8],
+  '5-7': ['STRAIGHT', 0.8, 19, 0.4, 26.0],
+  '5-10': ['STRAIGHT', 0.8, 27, 0.2, 24.0],
+  '4-7-10': ['STRAIGHT', 0.8, 37, 0.0, 7.8],
+  '6-7-10': ['STRAIGHT', 0.8, 17, 1.2, 5.5],
+  '8-10': ['STRAIGHT', 0.8, 4, -1.8, 0.0],
+  '7-9': ['STRAIGHT', 0.8, 26, 1.0, 0.0],
+  '4-6': ['STRAIGHT', 0.8, 4, -0.4, 0.0],
+  '4-6-7-10': ['STRAIGHT', 0.8, 9, 0.4, 0.0],
+  '7-10': ['STRAIGHT', 0.8, 31, 2.2, 0.0],
+  '4-6-7-8-10': ['STRAIGHT', 0.8, 25, -1.0, 0.3],
+  '4-6-7-9-10': ['STRAIGHT', 0.8, 5, -2.8, 0.0],
+}
+
+export function bestShot(id: string, hand: Hand): Best | null {
+  return (hand === 'left' ? BEST_L : BEST_R)[id] ?? null
+}
 
 export const LEVEL_NAME: Record<SpareSet['level'], string> = { 1: '入門', 2: '普通', 3: '困難', 4: '幾乎不可能' }
 
@@ -112,9 +170,17 @@ export function cleared(shot: Pick<ShotResult, 'left'>): boolean {
   return shot.left.length === 0
 }
 
+/**
+ * 技術球的站位、方向範圍：比一般的玩法（5～35 片、±3°）寬。真實的球員可以站到助走道的最邊邊、往斜角丟，
+ * 一般的範圍只夠打全倒；補角落的瓶、split 要從另一邊斜斜丟過去，多出來的這些角度才用得到（多出來的大多是掉溝）。
+ * 1 片、39 片是球道最邊邊的木板，球心還在球道上。
+ */
+export const SPARE_LIMITS: AimLimits = { boards: [1, 39], aim: 5.0 }
+
 /** 技術球的規則：每一球都擺同一組瓶。 */
 export class SpareChallenge implements Rules {
   name: string
+  limits = SPARE_LIMITS
 
   constructor(public set: SpareSet) {
     this.name = `技術球 ${set.id}`

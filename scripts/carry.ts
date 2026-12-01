@@ -8,6 +8,7 @@
  *     pnpm carry pins E_PIN=0.6     改 physics.ts 的 DECK 參數試試看（可以好幾個），不用改程式
  *     N=400 pnpm carry pins         每一格多丟幾球（預設 200，越多越準也越慢）
  *     V=7.5 pnpm carry pins         第 1 部分的球速（m/s，預設 6.5）
+ *     HAND=L pnpm carry balls       用左手丟（第 2、3 部分）：球道、瓶區都左右對稱，全倒率應該跟右手差在誤差內
  *
  * 1. 瓶區：球直接擺在瓶前、純滾動、固定球速滾進去，掃過「擊中位置 × 進瓶角度」，
  *    跟 USBC 的實測曲線比對。只看瓶子的物理，跟出手誤差、油都無關。
@@ -21,10 +22,10 @@
  */
 import { availableParallelism } from 'node:os'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
-import { BALL_TYPES, ballType } from '../src/core/balls'
+import { BALL_TYPES, REV_SPEED, ballType, type Hand } from '../src/core/balls'
 import { Ball, DECK, OIL_LEN, SIM_DT, Throw, approach, laneOil, play, type Approach } from '../src/core/physics'
 import { PyRandom, degrees, radians } from '../src/core/py'
-import { SPARES } from '../src/core/spares'
+import { SPARES, SPARE_LIMITS } from '../src/core/spares'
 import { BALL_R, LANE_LEN, SPOTS, boardX } from '../src/core/world'
 
 // ── USBC 的實測（Pin Carry Study, Bowl Expo 2009，"ALL APPROVED PINS" 三張圖，從圖上讀的，誤差約 ±2%）────
@@ -44,6 +45,8 @@ const USBC_TEN: Record<number, number[]> = {
   6: [2, 5, 1, 1, 0, 0, 0, 0, 0, 1, 4, 18, 21, 51, 51, 25, 5, 3, 7, 3, 3],
 }
 const ANGLES = [0, 1, 2, 4, 6] // 0°、1° 是直球的範圍，USBC 沒量
+const HAND: Hand = process.env.HAND === 'L' ? 'left' : 'right' // 第 2、3 部分用哪一隻手（worker 也讀得到環境變數）
+const MIRROR = HAND === 'left' ? -1 : 1 // 左手：沒有誤差的出手也要把側旋、轉軸傾斜反過來（跟 BallType.throw() 一樣）
 
 // ── 要平行跑的工作 ───────────────────────────────────────────────
 type Task =
@@ -89,7 +92,7 @@ function runTask(task: Task): Tally {
       count(t, play(rollIn(task.offset, task.angle, task.v), OIL_LEN, rng)!.down)
     } else if (task.kind === 'spare') {
       // 跟遊戲裡一樣的順序，只是只擺這幾支瓶
-      const th = ballType(task.key).throw(task.power, rng)
+      const th = ballType(task.key).throw(task.power, rng, REV_SPEED, HAND)
       const oil = laneOil(rng)
       const down = play(approach(th.ball(boardX(task.board), radians(task.aim)), oil), oil, rng, task.pins)!.down
       const n = task.pins.filter((p) => down[p]).length
@@ -98,7 +101,7 @@ function runTask(task: Task): Tally {
       else if (n === task.pins.length - 1) t.ten++ // 只差一支（給第二輪挑組合用）
     } else {
       // 跟 Game.release() 一樣的順序：出手（含誤差）→ 這一球的油 → 滾 → 撞瓶
-      const th = ballType(task.key).throw(task.power, rng)
+      const th = ballType(task.key).throw(task.power, rng, REV_SPEED, HAND)
       const oil = laneOil(rng)
       count(t, play(approach(th.ball(boardX(task.board), radians(task.aim)), oil), oil, rng)!.down)
     }
@@ -225,7 +228,7 @@ const mid = (r: readonly [number, number]): number => (r[0] + r[1]) / 2
 /** 沒有誤差、油長正好 OIL_LEN 時，球到 1 號瓶的位置和進瓶角度（往左為正）；掉溝或停下來回傳 null。 */
 function meanPath(key: string, power: number, board: number, aim: number): [number, number] | null {
   const bt = ballType(key)
-  const th = new Throw(bt.speedAt(power), mid(bt.rev) * bt.revScale(power), radians(mid(bt.axis)), radians(mid(bt.tilt)), mid(bt.loft))
+  const th = new Throw(bt.speedAt(power), mid(bt.rev) * bt.revScale(power), MIRROR * radians(mid(bt.axis)), MIRROR * radians(mid(bt.tilt)), mid(bt.loft))
   const ball = th.ball(boardX(board), radians(aim))
   while (ball.z < Z_AIM) {
     ball.step(SIM_DT, OIL_LEN, false)
@@ -263,7 +266,7 @@ async function balls(): Promise<void> {
   const best = [...groups.values()].flatMap((g) => [...g].sort((a, b) => b.t.strikes - a.t.strikes || b.t.pins - a.t.pins).slice(0, TOP).map((e) => e.c))
   const r2 = await runAll(best.map((c, i) => ({ kind: 'ball', ...c, n: N2, seed: 90000 + i })))
 
-  console.log(`\n2. 各球種：照玩家的操作找最好的站位＋方向（含出手誤差、油的變化；最好的 ${TOP} 組各丟 ${N2} 球）`)
+  console.log(`\n2. 各球種：照玩家的操作找最好的站位＋方向（${HAND === 'left' ? '左手，' : ''}含出手誤差、油的變化；最好的 ${TOP} 組各丟 ${N2} 球）`)
   console.log('   進瓶角度往左為正；擊中位置是球到 1 號瓶那一排時離中線多遠（正的是往 3 號瓶那邊）')
   console.log(`   「≥50% 的組合」是第一輪每組 ${N1} 球時，全倒率五成以上的站位＋方向有幾組（越多越好打）\n`)
   for (const [g, list] of groups) {
@@ -281,7 +284,7 @@ async function balls(): Promise<void> {
 /** 沒有誤差、油長正好 OIL_LEN 時，球在這幾個 z 的 x（還沒到就掉溝或停下來的回傳 null） */
 function pathX(key: string, power: number, board: number, aim: number, zs: readonly number[]): number[] | null {
   const bt = ballType(key)
-  const th = new Throw(bt.speedAt(power), mid(bt.rev) * bt.revScale(power), radians(mid(bt.axis)), radians(mid(bt.tilt)), mid(bt.loft))
+  const th = new Throw(bt.speedAt(power), mid(bt.rev) * bt.revScale(power), MIRROR * radians(mid(bt.axis)), MIRROR * radians(mid(bt.tilt)), mid(bt.loft))
   const ball = th.ball(boardX(board), radians(aim))
   const out: number[] = []
   for (const z of zs) {
@@ -295,7 +298,7 @@ function pathX(key: string, power: number, board: number, aim: number, zs: reado
 }
 
 /**
- * 每個球瓶陣在遊戲裡最多能解掉幾成：照玩家的操作（站位、方向）找最好的幾組，含出手誤差、油的變化，
+ * 每個球瓶陣在遊戲裡最多能解掉幾成：照玩家的操作（站位、方向，技術球的範圍 SPARE_LIMITS）找最好的幾組，含出手誤差、油的變化，
  * 跟職業選手的解掉率（spares.ts 的 real）比。真實的職業選手會挑最好的打法，所以比的是「最好的那一組」。
  *   第一輪：球（沒有誤差時）會經過某支瓶旁邊的站位＋方向，每組丟 N1 球
  *   第二輪：解掉最多的幾組（附近的組合加起來算，出手誤差本來就會散到隔壁；都沒解掉就挑只差一支最多的）各丟 N 球
@@ -314,8 +317,10 @@ async function spares(): Promise<void> {
   const combos: Combo[] = []
   sets.forEach((st, si) => {
     const zs = st.pins.map((p) => SPOTS[p][1] - 0.1)
-    for (let board = 5; board <= 35; board++) {
-      for (let a = -30; a <= 30; a += 2) {
+    const [lo, hi] = SPARE_LIMITS.boards
+    const lim = Math.round(SPARE_LIMITS.aim * 10)
+    for (let board = lo; board <= hi; board++) {
+      for (let a = -lim; a <= lim; a += 2) {
         const xs = pathX(key, power, board, a / 10, zs)
         if (xs && st.pins.some((p, k) => Math.abs(xs[k] - SPOTS[p][0]) < BALL_R + 0.12)) combos.push({ set: si, board, aim: a / 10 })
       }
@@ -336,9 +341,10 @@ async function spares(): Promise<void> {
   })
   const r2 = await runAll(best.map((c, i) => task(c, N2, 110000 + i)))
 
-  console.log(`\n3. 技術球：照玩家的操作找最好的站位＋方向（${ballType(key).name}、力道 ${power}，含出手誤差；最好的 ${TOP} 組各丟 ${N2} 球）`)
+  console.log(`\n3. 技術球：照玩家的操作找最好的站位＋方向（${HAND === 'left' ? '左手，' : ''}${ballType(key).name}、力道 ${power}，含出手誤差；最好的 ${TOP} 組各丟 ${N2} 球）`)
   console.log('   職業選手：Slate 2015 年分析 PBA 比賽（約 44.7 萬格）的解掉率；「解得掉的組合」是第一輪至少解掉一次的站位＋方向\n')
   console.log(`  ${'球瓶陣'.padEnd(12)}  職業選手   遊戲最好的一組          解得掉的組合`)
+  const hints: string[] = []
   sets.forEach((st, si) => {
     const mine = r1.filter((_, i) => combos[i].set === si)
     const tried = best.map((c, i) => ({ c, t: r2[i] })).filter((e) => e.c.set === si).sort((a, b) => b.t.strikes - a.t.strikes)
@@ -347,7 +353,10 @@ async function spares(): Promise<void> {
     const real = st.real === null ? '     ' : `${pad(st.real.toFixed(1), 4)}%`
     const where = top ? `站第 ${pad(top.c.board, 2)} 片 方向 ${pad(top.c.aim.toFixed(1), 4)}°` : '（球到不了）'
     console.log(`  ${st.id.padEnd(12)}  ${real}      ${pad(rate.toFixed(1), 5)}%  ${where}   ${pad(mine.filter((t) => t.strikes > 0).length, 3)}/${pad(mine.length, 3)}`)
+    if (top) hints.push(`  '${st.id}': ['${key}', ${power}, ${top.c.board}, ${top.c.aim.toFixed(1)}, ${rate.toFixed(1)}],`)
   })
+  console.log(`\n  提示：貼到 core/spares.ts 的 BEST_${HAND === 'left' ? 'L' : 'R'}（[球種, 力道, 站位, 方向, 解掉幾 %]；不同球種量的，挑最好的貼）`)
+  for (const line of hints) console.log(line)
   console.log(`\n  （${((Date.now() - t0) / 1000).toFixed(1)} 秒）`)
 }
 

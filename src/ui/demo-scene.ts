@@ -1,15 +1,17 @@
 /**
  * 自動示範：一直播放隨機的全倒球。Q / Esc 回選單。
- * 畫面設定（C 彩色／灰階／單色、G 光暈、V CRT 濾鏡）在 main.ts 統一處理；觸控的按鈕只換畫面，其他的在主選單。
+ * 畫面設定（C 彩色／灰階／單色、G 光暈、V CRT 濾鏡）和音效（M）在 main.ts 統一處理；觸控的按鈕只換畫面，其他的在主選單。
  */
 import { DemoShot, SEED, searchShot } from '../core/demo'
 import { finish } from '../core/physics'
 import { PyRandom } from '../core/py'
 import { Frame, MAT } from '../core/render'
+import { speaker } from '../platform/audio'
 import { bindButton, inputMode } from '../platform/input'
 import { LOOK_NAME, cycleLook, display } from '../platform/settings'
 import { getWebGL } from '../platform/webgl'
 import { BALL_COLORS, BOWLING_FIT, BOWLING_GLYPHS, BOWLING_SCREEN, isPortrait, type Navigate, type Scene } from './scene'
+import { ShotSound } from './shot-sound'
 import { Stage, h, setText } from './stage'
 
 const BUDGET = 4 // 每一格最多花幾毫秒算下一球（60 fps 一格 16.7 ms，畫面本身約 3～4 ms）
@@ -27,6 +29,7 @@ export class DemoScene implements Scene {
   private info = h('div', { class: 'line' })
   private help = h('div', { class: 'help line' })
   private lookBtn = h('button', { class: 'btn small touch-only' })
+  private sound = new ShotSound(speaker)
 
   constructor(private nav: Navigate) {
     this.shot = finish(searchShot(this.rng)) // 第一球直接算完：剛切換過來，多等幾十毫秒看不出來
@@ -73,8 +76,9 @@ export class DemoScene implements Scene {
     }
     this.stage.screen.setColor(MAT.BALL, BALL_COLORS[this.shot.ballType.key])
     this.stage.draw(this.shot.frame(this.fr, T, display.look !== 'mono'))
+    this.sound.update(this.shot.replay, T, T > this.shot.tStrike ? 'STRIKE!' : null)
     setText(this.info, this.shot.hudText(T))
-    setText(this.help, inputMode() === 'keyboard' ? `C 畫面　G 光暈${getWebGL() ? '　V CRT 濾鏡' : ''}　Q／Esc 回選單` : null)
+    setText(this.help, inputMode() === 'keyboard' ? `C 畫面　G 光暈${getWebGL() ? '　V CRT 濾鏡' : ''}　M 音效　Q／Esc 回選單` : null)
     setText(this.lookBtn, LOOK_NAME[display.look])
     this.think()
   }
@@ -97,5 +101,6 @@ export class DemoScene implements Scene {
 
   destroy(): void {
     this.stage.destroy()
+    this.sound.stop()
   }
 }

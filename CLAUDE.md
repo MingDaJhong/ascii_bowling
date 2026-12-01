@@ -7,7 +7,7 @@ ASCII 保齡球的網頁版：把 `../ASCII_animation`（Python 終端機版）�
 - 套件管理用 **pnpm**（不要用 npm，不要產生 `package-lock.json`）
 - `pnpm dev`／`pnpm test`／`pnpm run build`（含 `tsc --noEmit`）／`pnpm typecheck`
 - `pnpm fixtures`：跑 Python 版重新產生 `tests/fixtures/*.json`（需要 `../ASCII_animation`，或設 `ASCII_ANIMATION_PY`）
-- `pnpm carry [pins|balls|spares]`：全倒率量測（瓶區跟 USBC 實測比、各球種多容易全倒、技術球跟職業選手的解掉率比），改物理前後各跑一次比較；`pnpm carry pins E_PIN=0.6` 可以不改程式試 `DECK` 的別的值，`N=` 改每格球數
+- `pnpm carry [pins|balls|spares]`：全倒率量測（瓶區跟 USBC 實測比、各球種多容易全倒、技術球跟職業選手的解掉率比），改物理前後各跑一次比較；`pnpm carry pins E_PIN=0.6` 可以不改程式試 `DECK` 的別的值，`N=` 改每格球數，`HAND=L` 用左手丟
 
 ## 規則
 
@@ -21,9 +21,9 @@ ASCII 保齡球的網頁版：把 `../ASCII_animation`（Python 終端機版）�
   - `sum(...)` → `pySum(...)`（Python 3.12 起是補償求和）
   - `x ** 2` → `x * x`；`math.radians(d)` → `radians(d)`（乘法順序會影響最後一位）
   - `random` → `PyRandom`（同種子同亂數）；**亂數的取用順序要跟 Python 一模一樣**，多取或少取一次後面全部都會不同
-- 例外：`src/core/match.ts`（一般比賽的十格制計分、split、技術球加分）、`src/core/spares.ts`（技術球的模板和規則）是網頁版才有的，沒有 Python 對照，測試在 `tests/match.test.ts`、`tests/spares.test.ts`；它們只透過 `Rules` 介面接到 `Game`，不要為了它們去改 `game.ts`。技術球加分不能改到正式的分數（`progress()`、`scoreSheet()` 的 `total`）
-- 例外：網頁版自己改的物理沒有 Python 對照，測試在 `tests/physics.test.ts`：`physics.ts` 的球瓶區（`PinBody`、`PinDeck`、接觸點和碰撞、`floorDepth`，參數在 `DECK`）、外側比較短的油（`muAt` 的 `taper`）、`balls.ts` 的轉速跟著力道變（`revScale()`）。改之前、之後各跑一次 `pnpm carry`（瓶區看 `pins`，球路、球種看 `balls`，技術球看 `spares`）比較；只為了某一種情況（例如讓 7-10 解得掉）改物理時，其他情況（`pins`、`balls`）的結果不能跟著變。`taper`、`revSpeed` 傳 0 就跟 Python 版一樣，跟 Python 比對的測試要傳 0。球在球道上的部分（`Ball`、`Throw`、`approach`）還是一對一移植
-- 例外：`render.ts` 的 `Grid.mat`（`MAT`，每一格是什麼東西，上色和光暈用）是網頁版才有的輸出，測試在 `tests/screen.test.ts`；它不能影響 `chars`、`tone`（那兩個還是跟 Python 逐格比對）。新的東西要上色就加一種 `MAT`，再到 `platform/screen.ts` 的 `PALETTE` 加顏色
+- 例外：`src/core/match.ts`（一般比賽的十格制計分、split、技術球加分）、`src/core/spares.ts`（技術球的模板和規則）是網頁版才有的，沒有 Python 對照，測試在 `tests/match.test.ts`、`tests/spares.test.ts`；它們只透過 `Rules` 介面接到 `Game`，不要為了它們去改 `game.ts`；唯一的例外是 `Rules.limits`（站位、方向能調的範圍，技術球比較寬，見 `SPARE_LIMITS`），沒寫就是 `AIM_LIMITS`，跟 Python 版的 `BOARD_RANGE`、`AIM_LIMIT` 一樣。技術球加分不能改到正式的分數（`progress()`、`scoreSheet()` 的 `total`）。`src/core/aim.ts`（瞄準時寫的文字：第幾支箭頭、照慣用手數的木板）也是網頁版才有的，只給畫面用，測試在 `tests/aim.test.ts`；`src/core/lens.ts`（望遠小窗放在哪裡）、`src/core/slowmo.ts`（球瓶區的慢動作重播，同一份 `Recording` 換鏡頭，不要為了它改 `replay.ts`）也一樣，測試在 `tests/screen.test.ts`
+- 例外：網頁版自己改的物理沒有 Python 對照，測試在 `tests/physics.test.ts`：`physics.ts` 的球瓶區（`PinBody`、`PinDeck`、接觸點和碰撞、`floorDepth`，參數在 `DECK`；碰撞的記錄 `Recording.knocks` 是給音效用的，只能讀、不能影響結果和亂數）、外側比較短的油（`muAt` 的 `taper`）、`balls.ts` 的轉速跟著力道變（`revScale()`）和左手（`throw()` 的 `hand`，`Game.hand`；左手要在亂數取完之後才鏡像，取用順序不能變）。改之前、之後各跑一次 `pnpm carry`（瓶區看 `pins`，球路、球種看 `balls`，技術球看 `spares`）比較；只為了某一種情況（例如讓 7-10 解得掉）改物理時，其他情況（`pins`、`balls`）的結果不能跟著變。`taper`、`revSpeed` 傳 0 就跟 Python 版一樣，跟 Python 比對的測試要傳 0。改了球瓶區的物理或球，技術球的提示（`spares.ts` 的 `BEST_R`、`BEST_L`）和 README 的難度表要用 `pnpm carry spares`、`HAND=L pnpm carry spares` 重量。球在球道上的部分（`Ball`、`Throw`、`approach`）還是一對一移植
+- 例外：`render.ts` 的 `Grid.mat`（`MAT`，每一格是什麼東西，上色和光暈用）是網頁版才有的輸出，測試在 `tests/screen.test.ts`；它不能影響 `chars`、`tone`（那兩個還是跟 Python 逐格比對）。`putArrows()`（瞄準時箭頭上的 `^`）、`putInset()`（望遠小窗）、`putAimMark()`（小窗裡的綠色瞄準箭頭）跟 `putBanner()` 一樣是 `render()` 之後才疊上去的，不能改到 `render()` 本身的輸出。`Frame` 的 `lens`（望遠小窗用的焦距、中心偏移；直拿的主畫面往下移也是用它，`lens.ts` 的 `liftFrame()`）不傳就要跟 Python 版一模一樣，畫面的中心用 `fr.cx`、`fr.cy`，不要再寫 `W / 2`、`H / 2`。新的東西要上色就加一種 `MAT`，再到 `platform/screen.ts` 的 `PALETTE` 加顏色
 - Python 版（`../ASCII_animation`）已經不再維護，不要去改它；`scripts/make_fixtures.py` 只產生還是一對一移植的部分
 - `src/core/` 不能碰 DOM、`window`、`performance` 以外的瀏覽器 API（測試在 Node 跑）
 - 網頁版刻意跟 Python 版不同的地方（`Frame` 的 `fitAspect`、HUD 改用 HTML）要在 README 的「跟 Python 版的關係」記下來
@@ -32,10 +32,12 @@ ASCII 保齡球的網頁版：把 `../ASCII_animation`（Python 終端機版）�
 
 - 每一格的迴圈（`main.ts` → `scene.frame()` → `core` → `stage.draw()`）不要用框架、不要每格建立大量物件；HTML 文字層用 `setText()`，內容有變才改
 - 畫一格用 `stage.draw(grid)`，不要直接呼叫 `screen.draw()`：能用 WebGL2 的話整個畫面是 `platform/webgl.ts` 用 shader 畫的（上色、光暈、CRT 都在裡面），`screen.draw()`（Canvas 2D，每格一次 `drawImage`，手機上很慢）只是沒有 WebGL2 時的備用。改畫法時兩邊要畫得一樣
-- 畫面設定（彩色／灰階／單色、光暈、CRT）在 `platform/settings.ts`，所有畫面共用；C、G、V 由 `main.ts` 處理，scene 的 `key()` 不要用掉這三個鍵。整個網頁共用一個 WebGL context（`getWebGL()`），不要每個畫面各開一個
+- 畫面和聲音的設定（彩色／灰階／單色、光暈、CRT、音效）在 `platform/settings.ts`，所有畫面共用；C、G、V、M 由 `main.ts` 處理，scene 的 `key()` 不要用掉這四個鍵。整個網頁共用一個 WebGL context（`getWebGL()`），不要每個畫面各開一個
+- 音效用 WebAudio 現場合成（`platform/audio.ts`，不加音檔）；一球什麼時候放哪個聲音由 `ui/shot-sound.ts` 照播放的時間決定，測試在 `tests/shot-sound.test.ts`（換成假的 `SoundOut`）。新的聲音加在 `audio.ts`，scene 離開時要呼叫 `ShotSound.stop()`，不然滾球聲會一直響
 - 一球的物理要算十幾到幾十毫秒（自動示範找一球全倒常要上百毫秒）：畫面還在動的時候要算的，用 `playSteps()`／`searchShot()` 分段，每格只算幾毫秒（見 `demo-scene.ts` 的 `think()`）；遊戲出手也一樣：球道上的部分先算完就開始播，球瓶區由 `game-scene.ts` 每格呼叫 `Game.think()` 分段算，算完之前 `Game.result` 是 `null`，要用結果的地方（例如 `TenPin.settle()`）要等它算完
 - 新的操作要同時想鍵盤和觸控：觸控按鈕用 `bindButton()`（碰到就觸發），出手時間用事件的 `timeStamp`（`eventTime()`）
-- 觸控的遊戲畫面是「拖曳調整、點一下確定」（`bindDrag()`），畫面上只留「返回」、「換球」兩個按鈕，不常用的功能放進右上角「選單」的彈窗；不要再加常駐的按鈕把畫面擠小
+- 觸控的遊戲畫面是「拖曳調整、點一下確定」（`bindDrag()`），畫面上只留「返回」、「換球」兩個按鈕（看結果時左下角換成「重播」；直拿時右上角多一個打開全部資訊的「⋮⋮⋮」），不常用的功能放進右上角「選單」的彈窗；不要再加常駐的按鈕把畫面擠小
+- 手機直拿的畫面很擠：平常只留瞄準要看的字（`game-scene.ts` 的 `brief`，見 README 的「手機直拿的版面」），新的資訊預設放進「全部資訊」，不要直接加在畫面上
 - 版面有兩種（`data-layout`：`overlay`／`portrait`），再乘上鍵盤／觸控（`<html data-input>`），改 CSS 時四種組合都要看；手機測試用 `pnpm dev --host`
 
 ### 其他

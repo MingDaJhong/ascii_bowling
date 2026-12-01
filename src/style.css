@@ -125,6 +125,26 @@ body {
   align-self: end;
 }
 
+/* 瞄準時瓶的小圖（擺的瓶不到十支時）：站著的瓶是亮的 O，倒掉的是暗的 · */
+.rack-pins {
+  margin: 0;
+  font: inherit;
+  line-height: 1.15;
+  color: var(--dim);
+}
+
+/* 加框、底色深一點：不然 · 跟後面球道的 . 混在一起 */
+.info .rack-pins {
+  margin-top: 2px;
+  padding: 0.25em 0.7em;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.85);
+}
+
+.rack-pins .up {
+  color: var(--accent);
+}
+
 .info .line,
 .status .line,
 .note,
@@ -287,6 +307,10 @@ body {
   margin: 0.5em auto 0;
   color: var(--dim);
   font-size: 0.85em;
+}
+
+.toast.hint .toast-list {
+  display: none; /* 技術球的提示框：不列出球種 */
 }
 
 .toast-item.cur {
@@ -500,6 +524,88 @@ body {
 /* ── 直式（遊戲）：一樣全螢幕，字疊在畫面上 ─────────────────── */
 .scene-game[data-layout="portrait"] > .note {
   max-width: 92%;
+}
+
+/* 直拿：記分表小一點，右上角才放得下「⋮⋮⋮」和「選單」 */
+.scene-game[data-layout="portrait"] .sheet {
+  font-size: 0.8em;
+}
+
+.scene-game[data-layout="portrait"] .sheet-frame {
+  padding: 0 0.3em;
+}
+
+.scene-game[data-layout="portrait"] > .status {
+  gap: 6px;
+}
+
+/* 直拿：站位、方向、瞄準放在下面說明的上面（上面留給記分表和望遠小窗）；打開全部資訊時球種說明也在這裡 */
+.aimbox {
+  z-index: 1;
+  pointer-events: none;
+  align-self: end;
+  justify-self: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  max-width: 92%;
+  margin-bottom: calc(var(--hud) * 2.8);
+}
+
+.aimbox:empty {
+  display: none;
+}
+
+.aimbox > .line {
+  background: var(--panel);
+  padding: 0 0.35em;
+}
+
+.aimbox > .note {
+  margin: 0 0 4px;
+  max-width: none;
+}
+
+[data-input="touch"] .scene-game > .aimbox {
+  margin-bottom: calc(var(--btn) + var(--gap) * 2);
+}
+
+/* 直拿時右上角的「⋮⋮⋮」：打開、收起全部的資訊（橫拿的畫面夠大，一直都全部顯示） */
+.info-btn {
+  display: none;
+  align-self: stretch;
+  padding: 0 0.75em;
+}
+
+.scene-game[data-layout="portrait"] .info-btn {
+  display: inline-flex;
+  align-items: center;
+}
+
+.dots {
+  width: 15px;
+  height: 15px;
+  background: radial-gradient(circle, currentColor 1.3px, transparent 1.8px) 0 0 / 5px 5px;
+}
+
+/* 「換球」按鈕：上面小字「換球」，下面是現在的球種（直拿時左上角不寫球種） */
+.ball-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.5em;
+  line-height: 1.25;
+}
+
+.ball-btn .btn-sub {
+  color: var(--dim);
+  font-size: 0.78em;
+}
+
+.ball-btn .flash {
+  color: var(--accent);
 }
 
 /* ── 直式（自動示範）：上面畫面，下面字幕 ───────────────────── */

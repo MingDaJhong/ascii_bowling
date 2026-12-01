@@ -10,23 +10,10 @@
 import { CHARS, SPEED, render } from '../core/wave'
 import { LEVEL_NAME, SPARES, type SpareSet } from '../core/spares'
 import { lastSpare, spareRecord } from '../platform/records'
+import { pinArt } from './pin-art'
 import { WAVE_TINT, type Navigate, type Scene } from './scene'
 import { Stage, h } from './stage'
 
-/** 瓶的小圖（從球員這邊看過去：最後一排在上面）；擺著的瓶是 O，沒擺的是 · */
-function pinArt(set: SpareSet): HTMLPreElement {
-  const pre = h('pre', { class: 'spare-pins', 'aria-hidden': 'true' })
-  const rows = [[6, 7, 8, 9], [3, 4, 5], [1, 2], [0]]
-  rows.forEach((row, r) => {
-    if (r > 0) pre.append('\n')
-    pre.append(' '.repeat(r))
-    row.forEach((p, k) => {
-      if (k > 0) pre.append(' ')
-      pre.append(set.pins.includes(p) ? h('span', { class: 'up' }, 'O') : '·')
-    })
-  })
-  return pre
-}
 
 /** 職業選手的解掉率、自己的記錄 */
 function stats(set: SpareSet): string {
@@ -49,7 +36,7 @@ export class SpareScene implements Scene {
   constructor(private nav: Navigate) {
     this.links = SPARES.map((s) =>
       h('a', { class: 'spare-item', href: `#/spare/${s.id}` },
-        pinArt(s),
+        pinArt(h('pre', { class: 'spare-pins', 'aria-hidden': 'true' }), s.pins),
         h('span', { class: 'spare-text' },
           h('span', { class: 'spare-name' }, s.id, ...(s.nick ? [h('span', { class: 'spare-nick' }, s.nick)] : [])),
           h('span', { class: 'spare-note' }, s.note),

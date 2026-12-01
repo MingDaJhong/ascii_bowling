@@ -659,6 +659,9 @@ class Contact {
   ny = 0.0
   nz = 0.0
   depth = 0.0 // 陷進去多深（負的是還差多少才碰到）
+  ox = 0.0 // a 的重心在這個接觸點要當成移了多少（球撞瓶提早算進去時，球心往前推到真的碰到的地方，見 ballPin()）
+  oy = 0.0
+  oz = 0.0
   e = 0.0
   mu = 0.0
   jit = 0.0 // 撞擊時接觸方向的誤差（弧度，標準差）
@@ -681,6 +684,7 @@ class Contact {
   jn = 0.0 // 累積的衝量
   jt1 = 0.0
   jt2 = 0.0
+  impact = false // 這一步是撞上來的（不是本來就貼著）：聲音用
 }
 
 class Contacts {
@@ -688,7 +692,7 @@ class Contacts {
   n = 0
 
   add(a: Dyn, b: Dyn | null, px: number, py: number, pz: number, nx: number, ny: number, nz: number,
-    depth: number, e: number, mu: number, jit: number): void {
+    depth: number, e: number, mu: number, jit: number, ox = 0.0, oy = 0.0, oz = 0.0): void {
     if (this.n === this.list.length) this.list.push(new Contact())
     const c = this.list[this.n++]
     c.a = a
@@ -696,6 +700,9 @@ class Contacts {
     c.px = px
     c.py = py
     c.pz = pz
+    c.ox = ox
+    c.oy = oy
+    c.oz = oz
     c.nx = nx
     c.ny = ny
     c.nz = nz
@@ -754,9 +761,9 @@ function solve(cs: Contacts, rng: Rng | null): void {
     const c = list[i]
     const a = c.a
     const b = c.b
-    c.rax = c.px - a.cx
-    c.ray = c.py - a.cy
-    c.raz = c.pz - a.cz
+    c.rax = c.px - a.cx - c.ox
+    c.ray = c.py - a.cy - c.oy
+    c.raz = c.pz - a.cz - c.oz
     if (b !== null) {
       c.rbx = c.px - b.cx
       c.rby = c.py - b.cy
@@ -766,6 +773,7 @@ function solve(cs: Contacts, rng: Rng | null): void {
     let vn = RV[0] * c.nx + RV[1] * c.ny + RV[2] * c.nz
     let e = c.e
     const impact = vn < -REST_V && c.depth > vn * SIM_DT // 撞上來夠快、這一步就會碰到
+    c.impact = impact
     if (impact && rng !== null && c.jit > 0) {
       e *= 1 + rng.uniform(-DECK.E_JITTER, DECK.E_JITTER)
       const ang = jitter(rng, c.jit * rad) // 繞垂直軸轉一點點
@@ -896,18 +904,15 @@ function travel(p: PinBody): number {
   return (v + w * PIN_REACH) * SIM_DT
 }
 
-/** 球撞瓶：球心到瓶子表面的距離（剖面上算）。碰到了回傳 true。 */
-function ballPin(bd: BallDyn, pin: PinBody, cs: Contacts): boolean {
-  const dx = bd.cx - pin.cx
-  const dy = bd.cy - pin.cy
-  const dz = bd.cz - pin.cz
-  const move = Math.sqrt(bd.vx * bd.vx + bd.vy * bd.vy + bd.vz * bd.vz) * SIM_DT + travel(pin)
-  const reach = BALL_R + PIN_REACH + MARGIN + move
-  if (dx * dx + dy * dy + dz * dz > reach * reach) return false
+// 球心到瓶子表面（ballGeom() 算的）：距離（陷進去是負的）、方向（從瓶子指向球）、接觸點
+const BG = { gap: 0.0, nx: 0.0, ny: 0.0, nz: 0.0, px: 0.0, py: 0.0, pz: 0.0 }
+
+/** 球心在 (bx, by, bz) 時，球到瓶子表面的距離、方向、接觸點（剖面上算），寫進 BG。 */
+function ballGeom(bx: number, by: number, bz: number, pin: PinBody): void {
   const { ax, ay, az } = pin
-  const rx = dx + ax * PIN_CM // 球心相對於瓶底
-  const ry = dy + ay * PIN_CM
-  const rz = dz + az * PIN_CM
+  const rx = bx - pin.cx + ax * PIN_CM // 球心相對於瓶底
+  const ry = by - pin.cy + ay * PIN_CM
+  const rz = bz - pin.cz + az * PIN_CM
   const h = rx * ax + ry * ay + rz * az
   let ux = rx - h * ax
   let uy = ry - h * ay
@@ -923,19 +928,58 @@ function ballPin(bd: BallDyn, pin: PinBody, cs: Contacts): boolean {
     uz = pin.ez
   }
   const d = surfDist(h, rho)
-  const gap = d - BALL_R
-  if (gap > MARGIN + move) return false
-  const nx = NRM[0] * ax + NRM[1] * ux // 從瓶子指向球
+  BG.gap = d - BALL_R
+  const nx = NRM[0] * ax + NRM[1] * ux
   const ny = NRM[0] * ay + NRM[1] * uy
   const nz = NRM[0] * az + NRM[1] * uz
   const back = (d + BALL_R) / 2
-  const px = bd.cx - nx * back
-  const py = bd.cy - ny * back
-  const pz = bd.cz - nz * back
-  if (!near(-gap, velAlong(bd, px, py, pz, nx, ny, nz) - velAlong(pin, px, py, pz, nx, ny, nz))) return false
+  BG.nx = nx
+  BG.ny = ny
+  BG.nz = nz
+  BG.px = bx - nx * back
+  BG.py = by - ny * back
+  BG.pz = bz - nz * back
+}
+
+/**
+ * 球撞瓶：球心到瓶子表面的距離（剖面上算）。碰到了回傳 true。
+ *
+ * 球一步走 1～2 公分，照接近的速度「這一步就會碰到」的接觸點會提早一步算進去（見 near()）。
+ * 撞上來的方向要用真的碰到的那一刻：照現在的速度把球往前推到碰到為止（最多推到這一步結束），在那裡算方向和接觸點。
+ * 不推的話，用的是還差一兩公分時的方向，一律偏向球前進的方向；擦得越薄偏越多（瓶子幾乎橫著飛出去時差到 10°），
+ * 被擦到的瓶總是往前飛得太多；同一排的 split 要讓瓶幾乎橫著飛，修這個之前一次都解不掉。
+ */
+function ballPin(bd: BallDyn, pin: PinBody, cs: Contacts): boolean {
+  const dx = bd.cx - pin.cx
+  const dy = bd.cy - pin.cy
+  const dz = bd.cz - pin.cz
+  const move = Math.sqrt(bd.vx * bd.vx + bd.vy * bd.vy + bd.vz * bd.vz) * SIM_DT + travel(pin)
+  const reach = BALL_R + PIN_REACH + MARGIN + move
+  if (dx * dx + dy * dy + dz * dz > reach * reach) return false
+  ballGeom(bd.cx, bd.cy, bd.cz, pin)
+  let gap = BG.gap
+  if (gap > MARGIN + move) return false
+  let vn = velAlong(bd, BG.px, BG.py, BG.pz, BG.nx, BG.ny, BG.nz) - velAlong(pin, BG.px, BG.py, BG.pz, BG.nx, BG.ny, BG.nz)
+  if (!near(-gap, vn)) return false
+  let depth = -gap
+  let tau = 0.0
+  if (gap > 0 && vn < -REST_V) {
+    // 撞上來的：往前推到碰到為止（距離對時間是凸的，照現在的接近速度推不會推過頭）
+    const ux = bd.vx - pin.vx
+    const uy = bd.vy - pin.vy
+    const uz = bd.vz - pin.vz
+    for (let k = 0; k < 4 && gap > 1e-5 && vn < 0 && tau < SIM_DT; k++) {
+      tau = Math.min(SIM_DT, tau + gap / -vn)
+      ballGeom(bd.cx + ux * tau, bd.cy + uy * tau, bd.cz + uz * tau, pin)
+      gap = BG.gap
+      vn = ux * BG.nx + uy * BG.ny + uz * BG.nz // 球是圓的，轉動不影響法向的速度
+    }
+    // 換算成現在的「還差多少」：照這個方向的接近速度，這一步結束前碰得到才算撞上來；擦身而過（已經在分開）就是剩下的距離
+    depth = Math.min(0.0, vn) * tau - gap
+  }
   pin.wake()
-  cs.add(bd, pin, px, py, pz, nx, ny, nz, -gap,
-    DECK.E_BALL, DECK.MU_BALL, DECK.BALL_JITTER)
+  cs.add(bd, pin, BG.px, BG.py, BG.pz, BG.nx, BG.ny, BG.nz, depth,
+    DECK.E_BALL, DECK.MU_BALL, DECK.BALL_JITTER, (bd.vx - pin.vx) * tau, (bd.vy - pin.vy) * tau, (bd.vz - pin.vz) * tau)
   return true
 }
 
@@ -1291,6 +1335,7 @@ export interface Recording {
   tDown: number | null // 最後一支倒下的瓶是什麼時候倒的（沒有瓶倒是 null）
   tEnd: number // 所有東西都停下來的時間
   gutter: boolean // 是不是還沒到球瓶就掉溝了
+  knocks: Knock[] // 球瓶區的碰撞（聲音用，網頁版才有），照時間排
 }
 
 /** 球從出手滾到快碰到球瓶之前（或掉溝滾到同樣的地方）。taper 見 muAt()。 */
@@ -1314,12 +1359,25 @@ export function approach(ball: Ball, oil = OIL_LEN, taper = OIL_TAPER): Approach
 export type GiveUp = (t: number, tHit: number | null, pins: PinBody[]) => boolean
 
 /**
+ * 碰撞的聲音（網頁版才有）：每一步、每一種碰撞撞得多用力（衝量的總和，N·s），畫面照這個放聲音。
+ * 只是把解完的衝量抄出來，不影響模擬的結果、也不用亂數。
+ */
+export const KNOCK = { BALL: 0, PIN: 1, FLOOR: 2, WALL: 3 } as const // 球撞瓶、瓶撞瓶、瓶摔到地板、瓶撞到擋板（溝槽、球坑的邊）
+export const KNOCK_MIN = 0.02 // 比這個小的（N·s）不記：輕輕擦過、晃一下
+/** 一筆碰撞：(時間, 種類 KNOCK, 衝量 N·s, 最用力的那一下在哪裡 x) */
+export type Knock = [number, number, number, number]
+
+/**
  * 球瓶區：一顆球、十支瓶，一步一步往前算（play() 用它；測試也可以自己擺瓶子做實驗）。
  * ball 是 null 就只有瓶子；rng 是 null 的話，碰撞沒有隨機的小變化。
  */
 export class PinDeck {
   private bd = new BallDyn()
   private cs = new Contacts()
+  /** 這一步每一種碰撞（KNOCK）的衝量總和，和最用力的那一下的 x、衝量 */
+  readonly knock = [0.0, 0.0, 0.0, 0.0]
+  readonly knockX = [0.0, 0.0, 0.0, 0.0]
+  private knockMax = [0.0, 0.0, 0.0, 0.0]
 
   constructor(
     public ball: Ball | null,
@@ -1351,11 +1409,33 @@ export class PinDeck {
       // 球被瓶往下壓的時候，地板頂住（地板對球的摩擦在 Ball.step 裡算）
       cs.add(bd, null, ball.x, ball.y - BALL_R, ball.z, 0.0, 1.0, 0.0, ball.floor() + BALL_R - ball.y, 0.0, 0.0, 0.0)
     }
+    this.knock.fill(0.0)
     if (cs.n > 0) {
       solve(cs, this.rng)
       if (ball !== null && hits > 0) bd.save(ball)
+      this.listen()
     }
     for (const pin of pins) pin.step(SIM_DT, t)
+  }
+
+  /** 把這一步撞上來的接觸點的衝量依種類加起來（聲音用；不改任何東西） */
+  private listen(): void {
+    const { cs, knock, knockX, knockMax } = this
+    knockMax.fill(0.0)
+    for (let i = 0; i < cs.n; i++) {
+      const c = cs.list[i]
+      if (!c.impact || c.jn <= 0) continue
+      let k: number
+      if (c.b === null) {
+        if (c.a === this.bd) continue // 球被壓在地板上
+        k = c.ny > 0.7 ? KNOCK.FLOOR : KNOCK.WALL
+      } else k = c.a === this.bd || c.b === this.bd ? KNOCK.BALL : KNOCK.PIN
+      knock[k] += c.jn
+      if (c.jn > knockMax[k]) {
+        knockMax[k] = c.jn
+        knockX[k] = c.px
+      }
+    }
   }
 }
 
@@ -1388,10 +1468,12 @@ export function* playSteps(start: Approach, oil: number, rng: Rng, standing: rea
   let step = start.step
   let tHit: number | null = null
   let quiet = 0.0
+  const knocks: Knock[] = []
   for (;;) {
     deck.step(t, oil)
     t += SIM_DT
     step += 1
+    for (let k = 0; k < 4; k++) if (deck.knock[k] >= KNOCK_MIN) knocks.push([t, k, deck.knock[k], deck.knockX[k]])
     if (tHit === null && pins.some((pin) => pin.moving)) tHit = t
     if (step % REC_EVERY === 0) {
       balls.push([ball.x, ball.y, ball.z, ball.q])
@@ -1410,7 +1492,7 @@ export function* playSteps(start: Approach, oil: number, rng: Rng, standing: rea
     balls, poses, track, tHit,
     down: pins.map((pin) => pin.isDown()),
     tDown: downs.length ? Math.max(...downs) : null,
-    tEnd: t, gutter,
+    tEnd: t, gutter, knocks,
   }
 }
 

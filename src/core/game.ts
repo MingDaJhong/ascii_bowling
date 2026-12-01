@@ -17,7 +17,7 @@
  *     ShotResult            一球的結果：打倒哪些瓶、剩哪些、是不是全倒或洗溝
  *     Game                  遊戲流程：處理按鍵、決定現在在哪一步、要畫什麼
  */
-import { BALL_TYPES, type BallType } from './balls'
+import { BALL_TYPES, REV_SPEED, type BallType, type Hand } from './balls'
 import { ALL_PINS, approach, laneOil, playSteps, rackPoses, type Approach, type Recording, type Throw } from './physics'
 import { fmtFixed, pyRound, radians, round2, type Rng } from './py'
 import { BANNER_ROWS, Grid, IDENTITY, putBanner, render, type Frame, type View } from './render'
@@ -30,6 +30,16 @@ export const START_BOARD = 20 // 一開始站在第幾片木板（從右邊數�
 export const BOARD_RANGE: readonly [number, number] = [5, 35] // 站位能移動的範圍
 export const AIM_STEP = 0.1 // 方向每按一下轉幾度
 export const AIM_LIMIT = 3.0 // 方向最多往左、往右轉幾度
+
+/**
+ * 站位、方向能調的範圍。（網頁版才有：Python 版只有上面兩個常數；技術球放寬，見 spares.ts 的 SPARE_LIMITS）
+ * 玩法（Rules）沒有另外寫 limits 就用 AIM_LIMITS，跟 Python 版一樣。
+ */
+export interface AimLimits {
+  boards: readonly [number, number] // 站位能移動的範圍（木板，從右邊數）
+  aim: number // 方向最多往左、往右轉幾度
+}
+export const AIM_LIMITS: AimLimits = { boards: BOARD_RANGE, aim: AIM_LIMIT }
 export const POWER_PERIOD = 2.4 // 力道表從 0 到滿、再回到 0 要幾秒（越長越好抓時機）
 export const POWER_LEVELS = 100 // 力道分成幾級：出手時取最接近的一級（0～100%），畫面上看到幾 % 就是幾 %
 export const METER_ROWS = 40 // 力道表最多幾列高
@@ -67,6 +77,8 @@ export interface Rules {
   rack(history: readonly ShotResult[]): readonly number[]
   /** 畫面右上角要顯示的文字（例如分數） */
   status(history: readonly ShotResult[]): string
+  /** 站位、方向能調的範圍（網頁版才有；不寫就是 AIM_LIMITS，跟 Python 版一樣） */
+  limits?: AimLimits
 }
 
 /** 目前的玩法：每一球都重新擺滿十支瓶，不計分。 */
@@ -163,7 +175,7 @@ function laneOnly(start: Approach, rack: readonly number[]): Recording {
   const poses = rackPoses(rack)
   return {
     balls: start.balls, poses: start.balls.map(() => poses), track: start.track,
-    tHit: null, down: [], tDown: null, tEnd: start.t, gutter: false,
+    tHit: null, down: [], tDown: null, tEnd: start.t, gutter: false, knocks: [],
   }
 }
 
@@ -182,6 +194,7 @@ export class Game {
   t0 = 0.0
   done = false
   tone = TONE
+  hand: Hand = 'right' // 慣用手（網頁版才有，由畫面照玩家的設定改）：左手出手時側旋左右相反，見 BallType.throw()
   rack: readonly number[]
   private pending: Generator<void, Recording | null> | null = null // 出手後球瓶區還沒算完的部分（見 think()）
 
@@ -198,6 +211,11 @@ export class Game {
     return BALL_TYPES[this.typeI]
   }
 
+  /** 站位、方向能調的範圍（看玩法；一般的玩法跟 Python 版一樣） */
+  get limits(): AimLimits {
+    return this.rules.limits ?? AIM_LIMITS
+  }
+
   // ── 按鍵 ──
   /** 處理一個按鍵；when 是按下的時間（秒；力道照這個時間算，不受畫面更新的節奏影響）。 */
   handle(key: string, when: number): void {
@@ -209,12 +227,14 @@ export class Game {
     } else if (key === 'tab' && (phase === 'position' || phase === 'direction')) {
       this.typeI = (this.typeI + 1) % BALL_TYPES.length
     } else if (phase === 'position') {
-      if (key === 'left') this.board = Math.min(BOARD_RANGE[1], this.board + 1) // 木板從右邊數，往左走號碼變大
-      else if (key === 'right') this.board = Math.max(BOARD_RANGE[0], this.board - 1)
+      const [lo, hi] = this.limits.boards
+      if (key === 'left') this.board = Math.min(hi, this.board + 1) // 木板從右邊數，往左走號碼變大
+      else if (key === 'right') this.board = Math.max(lo, this.board - 1)
       else if (key === 'space' || key === 'enter') this.phase = 'direction'
     } else if (phase === 'direction') {
-      if (key === 'left') this.aim = Math.max(-AIM_LIMIT, round2(this.aim - AIM_STEP))
-      else if (key === 'right') this.aim = Math.min(AIM_LIMIT, round2(this.aim + AIM_STEP))
+      const lim = this.limits.aim
+      if (key === 'left') this.aim = Math.max(-lim, round2(this.aim - AIM_STEP))
+      else if (key === 'right') this.aim = Math.min(lim, round2(this.aim + AIM_STEP))
       else if (key === 'space' || key === 'enter') {
         this.phase = 'power'
         this.meterT0 = when
@@ -241,7 +261,7 @@ export class Game {
    */
   release(power: number): void {
     const bt = this.ballType
-    const throw_ = bt.throw(power, this.rng) // 含出手的小誤差
+    const throw_ = bt.throw(power, this.rng, REV_SPEED, this.hand) // 含出手的小誤差
     const oil = laneOil(this.rng) // 這一球的油長度也略有不同
     const start = approach(throw_.ball(boardX(this.board), radians(this.aim)), oil)
     this.power = power
