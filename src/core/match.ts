@@ -6,12 +6,17 @@
  *   - 第 10 格：全倒或補中可以多丟，最多 3 球；每次打光就重新擺滿十支瓶
  *   - 分數：全倒 = 10 + 後面兩球打倒的支數，補中 = 10 + 後面一球，其他就是這一格打倒的支數
  *
+ *
+ * 技術球（網頁版自己加的，正式比賽沒有）：第一球打剩 core/spares.ts 表上的 split、第二球解掉，另外加分（techSpares()）。
+ * 正式的分數完全不變，加分另外寫；記分表上照正式的寫法把 split 那一球圈起來。
+ *
  * 照 game.ts 的 Rules 介面實作（每一球擺哪些瓶、右上角顯示什麼），Game 本身不用改。
  * 現在第幾格第幾球、這一球是不是重新擺滿，都從前面每一球的結果推回來，
  * 所以重來一局只要把 Game.history 清掉就好。
  */
 import type { Game, Rules, ShotResult } from './game'
 import { ALL_PINS } from './physics'
+import { BONUS, findSplit, isSplit, type SpareSet } from './spares'
 
 export const FRAMES = 10
 
@@ -25,6 +30,7 @@ export interface Ball {
   fresh: boolean // 這一球前是不是重新擺滿十支瓶：打光的話，擺滿的算全倒，沒擺滿的算補中
   pins: number // 打倒幾支
   clear: boolean // 打光了
+  split: boolean // 擺滿十支打完，剩下的是 split（見 spares.ts 的 isSplit()）
 }
 
 /** 下一球是第幾格第幾球、要不要重新擺滿；整局打完是 null */
@@ -39,7 +45,17 @@ export interface Progress {
 /** 記分表的一格 */
 export interface SheetFrame {
   marks: string // 每一球的記號，用空白隔開；第 1～9 格 3 個字寬（全倒寫在右邊："  X"），第 10 格 5 個字寬
+  slots: string[] // 同樣的記號一格一個（第 1～9 格 2 個、第 10 格 3 個）
+  splits: boolean[] // 每一格記號是不是 split（要圈起來）
   total: number | null
+}
+
+/** 技術球：哪一格、哪一個球瓶陣、第幾球（history 的位置）解掉的、加幾分 */
+export interface TechSpare {
+  frame: number
+  ball: number
+  set: SpareSet
+  points: number
 }
 
 /** 從每一球的結果推出：每一球是第幾格第幾球、下一球、每一格的累計分數。 */
@@ -48,7 +64,7 @@ export function progress(history: readonly Shot[]): Progress {
   let next: Next = { frame: 0, ball: 0, fresh: true }
   for (const s of history) {
     if (next === null) break // 整局打完之後不會再丟（防呆）
-    const b: Ball = { ...next, pins: s.rack.length - s.left.length, clear: s.left.length === 0 }
+    const b: Ball = { ...next, pins: s.rack.length - s.left.length, clear: s.left.length === 0, split: next.fresh && isSplit(s.left) }
     balls.push(b)
     next = advance(b, balls)
   }
@@ -96,10 +112,33 @@ export function mark(b: Ball): string {
 /** 記分表：十格，每格有每一球的記號和累計分數。 */
 export function scoreSheet(p: Progress): SheetFrame[] {
   return p.totals.map((total, f) => {
-    const ms = p.balls.filter((b) => b.frame === f).map(mark)
-    const slots = f < FRAMES - 1 ? (ms[0] === 'X' ? [' ', 'X'] : [ms[0], ms[1]]) : [ms[0], ms[1], ms[2]]
-    return { marks: slots.map((m) => m ?? ' ').join(' '), total }
+    const bs = p.balls.filter((b) => b.frame === f)
+    const ms = bs.map(mark)
+    const pick = f < FRAMES - 1 ? (ms[0] === 'X' ? [-1, 0] : [0, 1]) : [0, 1, 2]
+    const slots = pick.map((k) => ms[k] ?? ' ')
+    return { marks: slots.join(' '), slots, splits: pick.map((k) => bs[k]?.split ?? false), total }
   })
+}
+
+/**
+ * 技術球：擺滿十支的那一球打剩表上的 split（spares.ts 的 findSplit()），下一球（同一格、沒重新擺）解掉，就另外加分。
+ * 加幾分看那個球瓶陣的難度（spares.ts 的 BONUS）；不在表上的 split（例如 2-3）不加。
+ */
+export function techSpares(history: readonly Shot[], p: Progress): TechSpare[] {
+  const out: TechSpare[] = []
+  for (let i = 0; i + 1 < p.balls.length; i++) {
+    const b = p.balls[i]
+    const n = p.balls[i + 1]
+    if (!b.split || n.frame !== b.frame || n.fresh || !n.clear) continue
+    const set = findSplit(history[i].left)
+    if (set && BONUS[set.level] > 0) out.push({ frame: b.frame, ball: i + 1, set, points: BONUS[set.level] })
+  }
+  return out
+}
+
+/** 技術球一共加了幾分 */
+export function techPoints(list: readonly TechSpare[]): number {
+  return list.reduce((s, t) => s + t.points, 0)
 }
 
 /** 目前確定的總分（最後一格算得出來的累計分數） */
@@ -112,15 +151,24 @@ export function score(p: Progress): number {
 /** 一般比賽的規則。progress() 每一格畫面都會用到，所以記住上一次的結果，history 沒變就不重算。 */
 export class TenPin implements Rules {
   name = '一般比賽'
-  private memo: { history: readonly Shot[]; n: number; last: Shot | undefined; p: Progress } | null = null
+  private memo: { history: readonly Shot[]; n: number; last: Shot | undefined; p: Progress; tech: TechSpare[] } | null = null
 
   progress(history: readonly Shot[]): Progress {
+    return this.memoFor(history).p
+  }
+
+  /** 技術球的加分（見 techSpares()） */
+  tech(history: readonly Shot[]): TechSpare[] {
+    return this.memoFor(history).tech
+  }
+
+  private memoFor(history: readonly Shot[]): NonNullable<TenPin['memo']> {
     const last = history[history.length - 1]
     const m = this.memo
-    if (m && m.history === history && m.n === history.length && m.last === last) return m.p
+    if (m && m.history === history && m.n === history.length && m.last === last) return m
     const p = progress(history)
-    this.memo = { history, n: history.length, last, p }
-    return p
+    this.memo = { history, n: history.length, last, p, tech: techSpares(history, p) }
+    return this.memo
   }
 
   rack(history: readonly Shot[]): readonly number[] {
@@ -130,8 +178,10 @@ export class TenPin implements Rules {
 
   status(history: readonly Shot[]): string {
     const p = this.progress(history)
-    if (p.next === null) return `比賽結束　${score(p)} 分`
-    return `第 ${p.next.frame + 1} 格　第 ${p.next.ball + 1} 球`
+    const n = techPoints(this.tech(history))
+    const tech = n > 0 ? `　技術球 +${n}` : ''
+    if (p.next === null) return `比賽結束　${score(p)} 分${tech}`
+    return `第 ${p.next.frame + 1} 格　第 ${p.next.ball + 1} 球${tech}`
   }
 
   over(history: readonly Shot[]): boolean {
@@ -146,6 +196,36 @@ export class TenPin implements Rules {
     const { next } = this.progress(history)
     if (next !== null && !next.fresh) result.strike = false
   }
+}
+
+/**
+ * 到這一球為止連續幾次全倒（這一球不是全倒就是 0）。一般比賽、自由練習都能用。
+ * current 是剛丟的這一球：還沒放進 history（滾球中）就接在後面算，已經放進去了（看結果時）就不重複算。
+ * 一般比賽的 strike 要先用 TenPin.settle() 修正過（第一球一支都沒倒、第二球打倒十支是補中，不是全倒）。
+ */
+export function strikeStreak(history: readonly Pick<ShotResult, 'strike'>[], current: Pick<ShotResult, 'strike'> | null = null): number {
+  let n = 0
+  if (current !== null && history[history.length - 1] !== current) {
+    if (!current.strike) return 0
+    n = 1
+  }
+  for (let i = history.length - 1; i >= 0 && history[i].strike; i--) n++
+  return n
+}
+
+/**
+ * 連續全倒的大字：兩次 DOUBLE、三次以上 TURKEY!（火雞）。
+ * 「火雞」是全世界通用的說法（日本也叫ターキー）：據說早年美國的球館在節慶時辦比賽，連續三次全倒就送一隻火雞。
+ */
+export function streakWord(n: number): 'DOUBLE' | 'TURKEY!' | null {
+  return n >= 3 ? 'TURKEY!' : n === 2 ? 'DOUBLE' : null
+}
+
+/** 結果框的標題：全倒時看連續幾次 */
+export function strikeTitle(n: number): string {
+  if (n >= 3) return `火雞！連續 ${n} 次全倒`
+  if (n === 2) return '全倒！連續 2 次（Double）'
+  return '全倒！'
 }
 
 /** 補中的 SPARE 大字：跟 Game.bannerWord 的 STRIKE! 一樣，最後一支瓶倒下後閃幾下再停住。 */

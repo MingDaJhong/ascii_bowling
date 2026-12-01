@@ -2,7 +2,7 @@
  * 一般比賽的計分（core/match.ts）。這是網頁版才有的，沒有 Python 對照，改用已知答案的局來檢查。
  */
 import { describe, expect, it } from 'vitest'
-import { FRAMES, TenPin, progress, score, scoreSheet, type Shot } from '../src/core/match'
+import { FRAMES, TenPin, progress, score, scoreSheet, strikeStreak, strikeTitle, streakWord, techPoints, techSpares, type Shot } from '../src/core/match'
 import { ALL_PINS } from '../src/core/physics'
 
 /**
@@ -98,5 +98,85 @@ describe('一般比賽的計分', () => {
     const fresh = { strike: true }
     rules.settle(fresh as never, [])
     expect(fresh.strike).toBe(true)
+  })
+})
+
+describe('連續全倒（DOUBLE、火雞）', () => {
+  const s = (strike: boolean): { strike: boolean } => ({ strike })
+
+  it('滾球中（這一球還沒放進 history）：接在後面算', () => {
+    const h = [s(false), s(true), s(true)]
+    expect(strikeStreak(h, s(true))).toBe(3)
+    expect(strikeStreak(h, s(false))).toBe(0)
+    expect(strikeStreak([], s(true))).toBe(1)
+  })
+
+  it('看結果時（這一球已經在 history 裡）：不重複算', () => {
+    const cur = s(true)
+    const h = [s(true), s(false), s(true), cur]
+    expect(strikeStreak(h, cur)).toBe(2)
+    expect(strikeStreak(h)).toBe(2)
+    const miss = s(false)
+    expect(strikeStreak([s(true), s(true), miss], miss)).toBe(0)
+  })
+
+  it('兩次 DOUBLE、三次以上 TURKEY!', () => {
+    expect([1, 2, 3, 4, 12].map(streakWord)).toEqual([null, 'DOUBLE', 'TURKEY!', 'TURKEY!', 'TURKEY!'])
+    expect(strikeTitle(3)).toBe('火雞！連續 3 次全倒')
+  })
+
+  it('一般比賽：補中（第一球沒倒、第二球打倒十支）會中斷連續全倒', () => {
+    const rules = new TenPin()
+    const history: (Shot & { strike: boolean })[] = []
+    for (const n of [10, 10, 0, 10, 10]) {
+      const rack = [...rules.rack(history)]
+      const shot = { rack, left: rack.slice(n), strike: rack.length === 10 && n === 10 } // 跟 ShotResult 一樣
+      rules.settle(shot as never, history)
+      history.push(shot)
+    }
+    expect(history.map((h) => h.strike)).toEqual([true, true, false, false, true])
+    expect(strikeStreak(history)).toBe(1)
+  })
+})
+
+describe('split、技術球（正式的分數不變，另外加分）', () => {
+  /** 照規則丟，每一球直接指定剩下哪些瓶（瓶號 1 起算） */
+  function play(lefts: number[][]): { rules: TenPin; history: Shot[] } {
+    const rules = new TenPin()
+    const history: Shot[] = []
+    for (const left of lefts) {
+      const rack = [...rules.rack(history)]
+      const l = left.map((n) => n - 1)
+      for (const p of l) expect(rack.includes(p), `${p + 1} 號瓶沒擺`).toBe(true)
+      history.push({ rack, left: l })
+    }
+    return { rules, history }
+  }
+
+  it('第一球剩 split 的那一球要圈起來；1 號瓶還在、或第二球剩的不算', () => {
+    const { history } = play([[7, 10], [10], [1, 7, 10], [], [2, 3], [2]])
+    const sheet = scoreSheet(progress(history))
+    expect(sheet.slice(0, 3).map((f) => f.splits)).toEqual([[true, false], [false, false], [true, false]])
+    expect(sheet[0].slots).toEqual(['8', '1'])
+  })
+
+  it('解掉表上的 split 另外加分，正式的分數照算；沒解掉、不在表上的不加', () => {
+    // 第 1 格 7-10 解掉、第 2 格 4-6 沒解掉、第 3 格 2-3（是 split，但不在表上）解掉
+    const { rules, history } = play([[7, 10], [], [4, 6], [6], [2, 3], []])
+    const p = progress(history)
+    expect(p.totals.slice(0, 2)).toEqual([18, 27]) // 補中 10 + 下一球 8；9
+    const tech = techSpares(history, p)
+    expect(tech.map((t) => [t.frame, t.set.id, t.ball])).toEqual([[0, '7-10', 1]])
+    expect(techPoints(tech)).toBe(tech[0].points)
+    expect(tech[0].points).toBeGreaterThan(0)
+    expect(rules.status(history)).toBe(`第 4 格　第 1 球　技術球 +${tech[0].points}`)
+  })
+
+  it('第 10 格：全倒之後重新擺滿，剩 split 再解掉也算', () => {
+    const { history } = play([...Array.from({ length: 9 }, (): number[] => []), [], [4, 6], []])
+    const p = progress(history)
+    expect(p.next).toBeNull()
+    expect(scoreSheet(p)[FRAMES - 1].splits).toEqual([false, true, false])
+    expect(techSpares(history, p).map((t) => [t.frame, t.set.id])).toEqual([[9, '4-6']])
   })
 })

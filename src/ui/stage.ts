@@ -36,6 +36,7 @@ export class Stage {
   private ro: ResizeObserver
   private glOn = false
   private look: Look = { color: true, glow: true }
+  private drawn2d: { grid: Grid; color: boolean; glow: boolean; atlas: number; pal: number } | null = null
 
   constructor(glyphs: string, private fitOptions: () => FitOptions, opt: ScreenOptions = {}) {
     const canvas = h('canvas', { class: 'screen', 'aria-hidden': 'true' })
@@ -68,7 +69,11 @@ export class Stage {
     return changed
   }
 
-  /** 畫一格：照設定上色、加光暈、CRT 濾鏡。用 WebGL 畫，不能用的話改用 Canvas 2D（沒有 CRT 濾鏡） */
+  /**
+   * 畫一格：照設定上色、加光暈、CRT 濾鏡。用 WebGL 畫，不能用的話改用 Canvas 2D（沒有 CRT 濾鏡）。
+   * 畫面沒變的時候（例如瞄準時）傳上一格同一個 Grid 進來：不重算、不重傳，沒開 CRT 的話連畫都不用畫。
+   * 所以畫好的 Grid 不要再改它（要改就重新 render 一個）
+   */
   draw(grid: Grid): void {
     const { screen, look } = this
     look.color = display.look === 'color'
@@ -83,7 +88,15 @@ export class Stage {
       on = gl.draw(screen, grid, look, display.crt)
       if (on && display.crt && gl.slow) crtTooSlow()
     }
-    if (!on) screen.draw(grid, look)
+    if (!on) {
+      // Canvas 2D：同一格、同樣的設定（畫面靜止時）就不用再畫，canvas 上還是上一次畫的
+      const d = this.drawn2d
+      if (!(d && d.grid === grid && d.color === look.color && d.glow === look.glow
+        && d.atlas === screen.atlasVersion && d.pal === screen.paletteVersion)) {
+        screen.draw(grid, look)
+        this.drawn2d = { grid, color: look.color, glow: look.glow, atlas: screen.atlasVersion, pal: screen.paletteVersion }
+      }
+    } else this.drawn2d = null // 換回 Canvas 2D 時（WebGL 掉了）一定要重畫
     if (on !== this.glOn) {
       this.glOn = on
       this.el.classList.toggle('gl-on', on)

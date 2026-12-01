@@ -19,14 +19,17 @@
  *            選單裡 ↑↓ 選擇、Enter 確定、Q 回主選單
  *   C、G、V  畫面設定是所有畫面共用的（platform/settings.ts，main.ts 處理），Game.tone 每一格照設定改
  *
- * 兩種玩法共用這個畫面：自由練習（每一球都擺滿、不計分）和一般比賽（十格制計分，多一張記分表）。
+ * 三種玩法共用這個畫面：自由練習（每一球都擺滿、不計分）、一般比賽（十格制計分，多一張記分表）、
+ * 技術球（每一球都擺同一組瓶，見 core/spares.ts；記錄存在 platform/records.ts，選單多一項「換球瓶陣」）。
  */
 import { BALL_TYPES } from '../core/balls'
 import { FreePlay, Game, HELP, SEED, meterText, resultText, type Phase, type ShotResult } from '../core/game'
-import { FRAMES, TenPin, score, scoreSheet, spareBanner } from '../core/match'
+import { FRAMES, TenPin, score, scoreSheet, spareBanner, strikeStreak, strikeTitle, streakWord, techPoints } from '../core/match'
 import { PyRandom } from '../core/py'
-import { FIT_ASPECT, Frame, MAT, putBanner } from '../core/render'
+import { FIT_ASPECT, Frame, MAT, putBanner, render, type Grid } from '../core/render'
+import { BONUS, SpareChallenge, cleared, findSplit, type SpareSet } from '../core/spares'
 import { bindButton, bindDrag, inputMode, onInputMode } from '../platform/input'
+import { addSpareTry, setLastSpare, spareRecord } from '../platform/records'
 import { display } from '../platform/settings'
 import { DisplayButtons } from './display-buttons'
 import { BALL_COLORS, BOWLING_FIT, BOWLING_GLYPHS, BOWLING_SCREEN, PORTRAIT_FIT, isPortrait, type Navigate, type Scene } from './scene'
@@ -49,6 +52,7 @@ type Layout = 'overlay' | 'portrait'
 /** 換球的提示框顯示幾秒（之後淡掉） */
 const TOAST_TIME = 1.4
 const THINK_BUDGET = 4 // 出手後每一格最多花幾毫秒算球瓶區（見 Game.think()；60 fps 一格 16.7 ms）
+const STILL_AFTER = 1.5 // 球瓶停下來（記錄播完）幾秒後畫面就不會再變：STRIKE!、SPARE 大字最晚在這之前停止閃爍
 
 /**
  * 拖多少像素算一步：站位一片板、方向 0.1 度。
@@ -59,10 +63,61 @@ function dragStep(phase: Phase, width: number): number {
   return phase === 'position' ? Math.max(12, width / 32) : Math.max(10, width / 60)
 }
 
+/**
+ * 連續三次以上全倒時，結果框裡的火雞，學老式球館計分螢幕上的那隻：側面、頭朝右，尾羽在左邊一層一層張開，
+ * 翅膀上寫連續幾次全倒（## 那兩格，10 次以上也放得下），腳下一排 X。取代全倒時全是「.」的瓶圖。
+ */
+const TURKEY_ART: readonly string[] = [
+  '    .---------.',
+  '   (-----------\'.                 __',
+  '  (--------------\\               /` o\\',
+  ' (----------------\\             |   __>',
+  '  (----------------\\.___         \\ (\\_)',
+  '   (--------------- |   `-.____   ) )',
+  '    (-------------- |   ##     `-\'  |',
+  '     \'-------------\'|  ~~~~~~~~~     |',
+  '           \\         \\  ~~~~~~~~    /',
+  '            \'.        \'--------\'  .\'',
+  '              \'-.______________.-\'',
+  '                    |      |',
+  '                   _|_    _|_',
+]
+/** 特別上色的地方：[第幾行, 從第幾個字, 到第幾個字（不含）, 部位]；其他都是輪廓。顏色在 style.css 的 .tk-* */
+const TURKEY_PARTS: readonly [number, number, number, string][] = [[2, 36, 37, 'eye'], [3, 36, 39, 'beak'], [4, 35, 39, 'wattle']]
+const TURKEY_MID = 24 // 身體的中間（第幾個字）：下面那排 X 對齊這裡
+
+/** 畫 n 次連續全倒的火雞；n 跟上次一樣就不動（每一格都會呼叫） */
+function drawTurkey(pre: HTMLElement, n: number): void {
+  if (pre.dataset.n === String(n)) return
+  pre.dataset.n = String(n)
+  pre.setAttribute('aria-label', `火雞：連續 ${n} 次全倒`)
+  const lines = TURKEY_ART.map((l) => l.replace('##', String(n).padEnd(2)))
+  const xs = Array(n).fill('X').join(' ')
+  lines.push(' '.repeat(Math.max(0, TURKEY_MID - (xs.length >> 1))) + xs)
+  pre.replaceChildren()
+  lines.forEach((line, row) => {
+    if (row > 0) pre.append('\n')
+    // 每個字是哪個部位，同一個部位連在一起的包成一段
+    const part = Array.from(line, (c, col) => {
+      if (c === ' ') return ''
+      if (row === lines.length - 1 || (row === 6 && col >= 24 && col < 26)) return 'num'
+      return TURKEY_PARTS.find(([r, a, b]) => r === row && col >= a && col < b)?.[3] ?? 'line'
+    })
+    for (let a = 0; a < line.length;) {
+      let b = a + 1
+      while (b < line.length && part[b] === part[a]) b++
+      const text = line.slice(a, b)
+      pre.append(part[a] ? h('span', { class: `tk-${part[a]}` }, text) : text)
+      a = b
+    }
+  })
+}
+
 /** 記分表的一格（HTML） */
 interface SheetCell {
   el: HTMLElement
   marks: HTMLElement
+  slots: HTMLElement[] // 每一球的記號（split 要圈起來，所以一球一個）
   total: HTMLElement
 }
 
@@ -72,6 +127,8 @@ export class GameScene implements Scene {
   private game: Game
   private match: TenPin | null // 一般比賽才有
   private settled: ShotResult | null = null // 一般比賽：已經用 TenPin.settle() 修正過的那一球
+  private spare: SpareSet | null // 技術球才有
+  private counted = 0 // 技術球：history 的前幾球已經記進個人記錄了
   private sheet: HTMLElement | null = null
   private cells: SheetCell[] = []
   private sheetOf: { history: readonly unknown[]; n: number } | null = null // 記分表現在畫的是哪一份 history
@@ -84,6 +141,7 @@ export class GameScene implements Scene {
   private restartArmed = false // 「重新開始這一局」按過一次了（要按兩次，免得不小心整局就沒了）
   private stage: Stage
   private fr: Frame | null = null
+  private still: { key: string; fr: Frame; grid: Grid } | null = null // 畫面靜止時沿用的那一格（見 grid()）
   private layout: Layout | null = null
   private meterRows = 20
   private meterDirty = true
@@ -107,6 +165,7 @@ export class GameScene implements Scene {
     result: h('div', { class: 'result', role: 'status' }),
     resultTitle: h('div', { class: 'result-title' }),
     resultPins: h('pre', { class: 'result-pins' }),
+    resultTurkey: h('pre', { class: 'result-pins result-turkey', hidden: '' }),
     resultExtra: h('div', { class: 'result-extra' }),
     toast: h('div', { class: 'toast', role: 'status' }),
     toastHead: h('div', { class: 'toast-head' }),
@@ -121,18 +180,25 @@ export class GameScene implements Scene {
     popup: h('div', { class: 'popup' }),
     fullItem: h('button', { class: 'btn' }),
     restartItem: h('button', { class: 'btn' }),
+    spareItem: h('button', { class: 'btn' }, '換球瓶陣'),
     homeItem: h('button', { class: 'btn' }, '回主選單', h('span', { class: 'key key-only' }, 'Q')),
     closeItem: h('button', { class: 'btn' }, '回到遊戲'),
   }
 
-  constructor(private nav: Navigate, mode: 'free' | 'match' = 'free') {
+  constructor(private nav: Navigate, mode: 'free' | 'match' | 'spare' = 'free', set: SpareSet | null = null) {
     this.match = mode === 'match' ? new TenPin() : null
-    this.game = new Game(new PyRandom(SEED), this.match ?? new FreePlay())
+    this.spare = mode === 'spare' ? set : null
+    this.game = new Game(new PyRandom(SEED), this.match ?? (this.spare ? new SpareChallenge(this.spare) : new FreePlay()))
     this.title = this.game.rules.name
+    if (this.spare) {
+      setLastSpare(this.spare.id)
+      // 補中一般用直球（不會勾，比較好瞄）；想用別的球一樣按 Tab、「換球」
+      this.game.typeI = Math.max(0, BALL_TYPES.findIndex((t) => t.key === 'STRAIGHT'))
+    }
     this.stage = new Stage(BOWLING_GLYPHS, () => BOWLING_FIT, BOWLING_SCREEN)
     const e = this.el
     e.meter.append(h('div', { class: 'meter-title' }, '力道'), e.meterBody, e.meterPct, e.meterSpeed, e.meterLast)
-    e.result.append(e.resultTitle, e.resultPins, e.resultExtra)
+    e.result.append(e.resultTitle, e.resultPins, e.resultTurkey, e.resultExtra)
     e.toast.append(e.toastHead, e.toastName, h('div', { class: 'toast-list' }, ...this.toastItems), e.toastNote)
     const d = this.display
     const panel = h('div', { class: 'popup-panel', role: 'dialog', 'aria-label': '選單' },
@@ -145,20 +211,23 @@ export class GameScene implements Scene {
     const items = [...d.items]
     if (document.fullscreenEnabled) items.push({ el: e.fullItem, act: full }) // iPhone 的 Safari 不能全螢幕（要「加入主畫面」）
     if (this.match) items.push({ el: e.restartItem, act: () => this.restart() })
+    if (this.spare) items.push({ el: e.spareItem, act: () => this.nav('#/spare') })
     items.push({ el: e.homeItem, act: () => this.nav('#/') }, { el: e.closeItem, act: () => this.closePopup() })
     this.popupItems = items
     panel.append(...items.slice(d.items.length).map((it) => it.el), h('div', { class: 'popup-hint key-only' }, '↑↓ 選擇　Enter 確定　Esc 關掉'))
     e.popup.append(panel)
     e.info.append(e.steps, e.ball, e.aim, e.shot)
     e.statusBox.append(e.status, e.menuBtn)
-    this.root = h('div', { class: this.match ? 'scene scene-game match' : 'scene scene-game' },
+    this.root = h('div', { class: `scene scene-game${this.match ? ' match' : ''}${this.spare ? ' spare' : ''}` },
       this.stage.el, e.info, e.statusBox,
       e.meter, e.result, e.toast, e.note, e.help, e.back, e.ballBtn,
     )
     if (this.match) {
       // 記分表：每格上面是第幾格、中間是每一球的記號、下面是累計分數
       for (let f = 0; f < FRAMES; f++) {
-        const cell = { el: h('div', { class: 'sheet-frame' }), marks: h('div', { class: 'sheet-marks' }), total: h('div', { class: 'sheet-total' }) }
+        const slots = Array.from({ length: f < FRAMES - 1 ? 2 : 3 }, () => h('span', { class: 'sheet-mark' }, ' '))
+        const cell = { el: h('div', { class: 'sheet-frame' }), marks: h('div', { class: 'sheet-marks' }), slots, total: h('div', { class: 'sheet-total' }) }
+        slots.forEach((sl, k) => cell.marks.append(...(k > 0 ? [' '] : []), sl))
         cell.el.append(h('div', { class: 'sheet-no' }, String(f + 1)), cell.marks, cell.total)
         this.cells.push(cell)
       }
@@ -175,6 +244,7 @@ export class GameScene implements Scene {
     e.fullItem.tabIndex = -1
     e.fullItem.addEventListener('click', full)
     bindButton(e.restartItem, () => this.restart())
+    bindButton(e.spareItem, () => this.nav('#/spare'))
     bindButton(e.homeItem, () => this.nav('#/'))
     bindButton(e.closeItem, () => this.closePopup())
     e.popup.addEventListener('pointerdown', (ev) => {
@@ -214,6 +284,14 @@ export class GameScene implements Scene {
       this.match.settle(g.result, g.history)
       this.settled = g.result
     }
+  }
+
+  /** 技術球：剛進到 history 的球記進個人記錄（看結果時才進 history，跳過也一樣） */
+  private record(): void {
+    const h = this.game.history
+    if (this.spare === null || h.length === this.counted) return
+    for (let k = Math.min(this.counted, h.length); k < h.length; k++) addSpareTry(this.spare.id, cleared(h[k]))
+    this.counted = h.length
   }
 
   key(name: string, when: number, repeat: boolean): boolean {
@@ -308,13 +386,51 @@ export class GameScene implements Scene {
     this.settle()
     this.game.update(now)
     this.settle()
+    this.record()
     this.game.tone = display.look !== 'mono'
     this.stage.screen.setColor(MAT.BALL, BALL_COLORS[this.game.ballType.key])
-    const grid = this.game.frame(this.fr, now)
-    if (this.match && spareBanner(this.game, now)) putBanner(grid, 'SPARE', this.game.bannerRow(this.fr.H))
-    this.stage.draw(grid)
+    this.stage.draw(this.grid(this.fr, now))
     this.updateHud(now)
     if (this.match) this.updateSheet()
+  }
+
+  /**
+   * 這一格的畫面。畫面不會動的時候（瞄準的三步、球瓶停下來一陣子之後）沿用上一格畫好的 Grid：
+   * 不用重跑光線追蹤，stage.draw() 看到同一個 Grid 也不重傳、不重畫。玩家大部分時間都在瞄準，手機上可以省不少電。
+   */
+  private grid(fr: Frame, now: number): Grid {
+    const key = this.stillKey(now)
+    const s = this.still
+    if (key !== null && s !== null && s.key === key && s.fr === fr) return s.grid
+    const g = this.game
+    // 跟 Game.frame() 一樣，只是大字由這裡決定（多了 SPARE、DOUBLE、TURKEY!）
+    const grid = render(fr, g.view(now), g.tone)
+    const word = this.bannerWord(now)
+    if (word) putBanner(grid, word, g.bannerRow(fr.H))
+    this.still = key === null ? null : { key, fr, grid }
+    return grid
+  }
+
+  /** 這一刻的大字：全倒時看連續幾次（DOUBLE、TURKEY!），補中是 SPARE；什麼時候出現、閃幾下都跟 STRIKE! 一樣 */
+  private bannerWord(now: number): string | null {
+    const g = this.game
+    const word = g.bannerWord(now)
+    if (word === 'STRIKE!') return streakWord(strikeStreak(g.history, g.result)) ?? word
+    if (word) return word
+    return spareBanner(g, now) ? 'SPARE' : null
+  }
+
+  /**
+   * 畫面不會動的話，回傳描述這一格內容的字串（一樣就沿用上一格）；會動就回傳 null。
+   *   瞄準時：畫面只跟站位、方向、球種（指孔）、擺了哪些瓶、灰階有關（力道表是 HTML）
+   *   球瓶停下來 STILL_AFTER 秒以後：大字也不閃了。鏡頭還在極慢地往前靠（不到 1 mm），看不出來，就停在這裡
+   */
+  private stillKey(now: number): string | null {
+    const g = this.game
+    const tone = g.tone ? 'tone' : 'mono'
+    if (g.replay === null) return `aim ${g.board} ${g.aim} ${g.typeI} ${g.rack.join(',')} ${tone}`
+    if (g.result !== null && now - g.t0 > g.replay.length + STILL_AFTER) return `end ${g.history.length} ${tone}`
+    return null
   }
 
   /** 記分表：history 變了才重算每一格的字；現在這一格（看結果時是剛丟的那一格）框起來 */
@@ -324,7 +440,10 @@ export class GameScene implements Scene {
     if (this.sheetOf?.history !== g.history || this.sheetOf.n !== g.history.length) {
       this.sheetOf = { history: g.history, n: g.history.length }
       scoreSheet(p).forEach((f, i) => {
-        setText(this.cells[i].marks, f.marks)
+        f.slots.forEach((m, k) => {
+          setText(this.cells[i].slots[k], m)
+          this.cells[i].slots[k].classList.toggle('split', f.splits[k])
+        })
         setText(this.cells[i].total, f.total === null ? ' ' : String(f.total))
       })
     }
@@ -344,7 +463,9 @@ export class GameScene implements Scene {
     setText(e.aim, aiming ? `站位：第 ${g.board} 片板　方向：${g.aimText()}` : null)
     setText(e.shot, aiming ? null : g.shotText())
     setText(e.status, g.rules.status(g.history))
-    setText(e.note, phase === 'position' ? g.ballType.note : null)
+    // 站位時的說明：技術球寫這個陣型怎麼解，其他寫球種的特色（換球的提示框裡也有）
+    const sp = this.spare
+    setText(e.note, phase !== 'position' ? null : sp ? `${sp.id}${sp.nick ? `（${sp.nick}）` : ''}：${sp.note}` : g.ballType.note)
 
     // 換球（Tab 或「換球」按鈕）：畫面中間跳出提示框，左上角的球種也亮一下；剛進畫面時不跳
     if (g.typeI !== this.toastType) {
@@ -379,9 +500,14 @@ export class GameScene implements Scene {
     if (r) {
       const t = resultText(r)
       const spare = r.left.length === 0 && !r.strike // 打光了但不是全倒：一般比賽的補中（自由練習每球都擺滿，不會有）
-      setText(e.resultTitle, spare ? '補中！' : t.title)
+      const streak = r.strike ? strikeStreak(g.history, r) : 0
+      setText(e.resultTitle, spare ? (this.spare ? '解掉了！' : this.techTitle(r) ?? '補中！') : r.strike ? strikeTitle(streak) : t.title)
+      // 全倒時瓶的圖全是「.」，沒什麼好看的：連續三次以上換成火雞
       setText(e.resultPins, t.pins.join('\n'))
-      setText(e.resultExtra, over ? `比賽結束　總分 ${score(this.match!.progress(g.history))}` : null)
+      if (e.resultPins.hidden !== streak >= 3) e.resultPins.hidden = streak >= 3 // 有變才改（每一格都會跑到這裡）
+      if (e.resultTurkey.hidden !== streak < 3) e.resultTurkey.hidden = streak < 3
+      if (streak >= 3) drawTurkey(e.resultTurkey, streak)
+      setText(e.resultExtra, over ? this.overText() : this.spare ? this.spareText() : this.match ? this.splitText(r) : null)
       e.result.classList.toggle('good', r.strike || spare)
       // 放在 STRIKE!、SPARE 大字下面（沒有大字就放在畫面 45% 的地方），不擋住還站著的瓶
       const H = this.stage.screen.rows
@@ -393,6 +519,38 @@ export class GameScene implements Scene {
 
     setVisible(e.ballBtn, phase === 'position' || phase === 'direction')
     setVisible(e.back, phase === 'direction' || phase === 'power')
+  }
+
+  /** 一般比賽：剛丟的這一球解掉了表上的 split（技術球），結果框的標題寫加幾分 */
+  private techTitle(r: ShotResult): string | null {
+    const h = this.game.history
+    if (!this.match || h[h.length - 1] !== r) return null
+    const t = this.match.tech(h).find((x) => x.ball === h.length - 1)
+    return t ? `技術球！解掉 ${t.set.id}　+${t.points}` : null
+  }
+
+  /** 一般比賽：第一球打剩 split 的話寫出來；是表上的，提醒第二球解掉有加分 */
+  private splitText(r: ShotResult): string | null {
+    const h = this.game.history
+    if (h[h.length - 1] !== r || !this.match!.progress(h).balls[h.length - 1]?.split) return null
+    const set = findSplit(r.left)
+    return set && BONUS[set.level] > 0 ? `split！${set.id}${set.nick ? `（${set.nick}）` : ''}：解掉另外加 ${BONUS[set.level]} 分` : 'split！'
+  }
+
+  /** 一般比賽打完：正式的總分，技術球的加分另外寫 */
+  private overText(): string {
+    const h = this.game.history
+    const total = score(this.match!.progress(h))
+    const tech = techPoints(this.match!.tech(h))
+    return `比賽結束　總分 ${total}${total === 300 ? '　完美局！' : ''}${tech > 0 ? `　技術球 +${tech}` : ''}`
+  }
+
+  /** 技術球的結果框：這個陣型累計解掉幾球（含以前練的），有資料的話跟職業選手比 */
+  private spareText(): string {
+    const sp = this.spare!
+    const r = spareRecord(sp.id)
+    const pct = r.tries > 0 ? `（${((100 * r.made) / r.tries).toFixed(r.tries >= 100 ? 1 : 0)}%）` : ''
+    return `累計解掉 ${r.made}／${r.tries}${pct}${sp.real !== null ? `　職業選手 ${sp.real}%` : ''}`
   }
 
   destroy(): void {

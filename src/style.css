@@ -221,6 +221,24 @@ body {
   color: var(--accent);
 }
 
+/* 連續三次以上全倒：結果框裡的火雞（取代全是「.」的瓶圖）；字小一點、行距緊一點，線條才連得起來 */
+.result-turkey {
+  text-align: left;
+  display: inline-block;
+  font-size: 0.85em;
+  line-height: 1.1;
+}
+
+.result [hidden] {
+  display: none;
+}
+
+.tk-line { color: #c58cff; } /* 輪廓：老式計分螢幕的紫色 */
+.tk-eye { color: #f2f2f2; }
+.tk-beak { color: #ffd23c; }
+.tk-wattle { color: #ff4a5a; }
+.tk-num { color: var(--accent); }
+
 /* 換球的提示：按 Tab（或「換球」）時在畫面中間跳出來，過一下就淡掉 */
 .toast {
   z-index: 2;
@@ -612,4 +630,122 @@ body {
 
 .menu-extras .btn {
   margin-top: 0.4em;
+}
+
+/* ── 技術球的選單 ─────────────────────────────────────── */
+/* 清單比畫面長的話整個面板裡面上下捲（body 擋掉了捲動，這裡要放開） */
+.spare-menu {
+  display: flex;
+  flex-direction: column;
+  width: min(94vw, 52em);
+  max-height: calc(100% - 2 * var(--gap));
+}
+
+.spare-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1em;
+}
+
+.spare-head .btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.spare-menu .sub {
+  margin-bottom: 0.6em;
+}
+
+.spare-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  margin: 0 -0.4em;
+  padding: 0 0.4em;
+}
+
+.spare-level {
+  margin: 0.8em 0 0.3em;
+  color: var(--dim);
+  font-size: 0.9em;
+  font-weight: normal;
+}
+
+.spare-level:first-child {
+  margin-top: 0;
+}
+
+.spare-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20em), 1fr));
+  gap: 6px;
+}
+
+.spare-item {
+  display: flex;
+  gap: 0.9em;
+  align-items: center;
+  padding: 0.5em 0.7em;
+  border: 1px solid var(--line);
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.spare-item.sel {
+  border-color: var(--fg);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.spare-pins {
+  flex: none;
+  margin: 0;
+  color: var(--dim);
+  font: inherit;
+  font-size: 0.8em;
+  line-height: 1.15;
+}
+
+.spare-pins .up {
+  color: var(--fg);
+}
+
+.spare-item.sel .spare-pins .up {
+  color: var(--accent);
+}
+
+.spare-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.spare-name {
+  font-size: 1.05em;
+}
+
+.spare-nick {
+  margin-left: 0.6em;
+  color: var(--dim);
+  font-size: 0.9em;
+}
+
+.spare-note,
+.spare-stats {
+  color: var(--dim);
+  font-size: 0.85em;
+}
+
+.spare-stats {
+  color: var(--accent);
+  opacity: 0.85;
+}
+
+/* 記分表：split 那一球照正式的寫法圈起來（用 box-shadow 畫圈，不會把字擠開） */
+.sheet-mark.split {
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--accent);
 }

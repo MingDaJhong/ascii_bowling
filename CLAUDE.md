@@ -7,7 +7,7 @@ ASCII 保齡球的網頁版：把 `../ASCII_animation`（Python 終端機版）�
 - 套件管理用 **pnpm**（不要用 npm，不要產生 `package-lock.json`）
 - `pnpm dev`／`pnpm test`／`pnpm run build`（含 `tsc --noEmit`）／`pnpm typecheck`
 - `pnpm fixtures`：跑 Python 版重新產生 `tests/fixtures/*.json`（需要 `../ASCII_animation`，或設 `ASCII_ANIMATION_PY`）
-- `pnpm carry [pins|balls]`：全倒率量測（瓶區跟 USBC 實測比、各球種多容易全倒），改物理前後各跑一次比較；`pnpm carry pins E_PIN=0.6` 可以不改程式試 `DECK` 的別的值，`N=` 改每格球數
+- `pnpm carry [pins|balls|spares]`：全倒率量測（瓶區跟 USBC 實測比、各球種多容易全倒、技術球跟職業選手的解掉率比），改物理前後各跑一次比較；`pnpm carry pins E_PIN=0.6` 可以不改程式試 `DECK` 的別的值，`N=` 改每格球數
 
 ## 規則
 
@@ -21,8 +21,8 @@ ASCII 保齡球的網頁版：把 `../ASCII_animation`（Python 終端機版）�
   - `sum(...)` → `pySum(...)`（Python 3.12 起是補償求和）
   - `x ** 2` → `x * x`；`math.radians(d)` → `radians(d)`（乘法順序會影響最後一位）
   - `random` → `PyRandom`（同種子同亂數）；**亂數的取用順序要跟 Python 一模一樣**，多取或少取一次後面全部都會不同
-- 例外：`src/core/match.ts`（一般比賽的十格制計分）是網頁版才有的，沒有 Python 對照，測試在 `tests/match.test.ts`；它只透過 `Rules` 介面接到 `Game`，不要為了它去改 `game.ts`
-- 例外：網頁版自己改的物理沒有 Python 對照，測試在 `tests/physics.test.ts`：`physics.ts` 的球瓶區（`PinBody`、`PinDeck`、接觸點和碰撞、`floorDepth`，參數在 `DECK`）、外側比較短的油（`muAt` 的 `taper`）、`balls.ts` 的轉速跟著力道變（`revScale()`）。改之前、之後各跑一次 `pnpm carry`（瓶區看 `pins`，球路、球種看 `balls`）比較。`taper`、`revSpeed` 傳 0 就跟 Python 版一樣，跟 Python 比對的測試要傳 0。球在球道上的部分（`Ball`、`Throw`、`approach`）還是一對一移植
+- 例外：`src/core/match.ts`（一般比賽的十格制計分、split、技術球加分）、`src/core/spares.ts`（技術球的模板和規則）是網頁版才有的，沒有 Python 對照，測試在 `tests/match.test.ts`、`tests/spares.test.ts`；它們只透過 `Rules` 介面接到 `Game`，不要為了它們去改 `game.ts`。技術球加分不能改到正式的分數（`progress()`、`scoreSheet()` 的 `total`）
+- 例外：網頁版自己改的物理沒有 Python 對照，測試在 `tests/physics.test.ts`：`physics.ts` 的球瓶區（`PinBody`、`PinDeck`、接觸點和碰撞、`floorDepth`，參數在 `DECK`）、外側比較短的油（`muAt` 的 `taper`）、`balls.ts` 的轉速跟著力道變（`revScale()`）。改之前、之後各跑一次 `pnpm carry`（瓶區看 `pins`，球路、球種看 `balls`，技術球看 `spares`）比較；只為了某一種情況（例如讓 7-10 解得掉）改物理時，其他情況（`pins`、`balls`）的結果不能跟著變。`taper`、`revSpeed` 傳 0 就跟 Python 版一樣，跟 Python 比對的測試要傳 0。球在球道上的部分（`Ball`、`Throw`、`approach`）還是一對一移植
 - 例外：`render.ts` 的 `Grid.mat`（`MAT`，每一格是什麼東西，上色和光暈用）是網頁版才有的輸出，測試在 `tests/screen.test.ts`；它不能影響 `chars`、`tone`（那兩個還是跟 Python 逐格比對）。新的東西要上色就加一種 `MAT`，再到 `platform/screen.ts` 的 `PALETTE` 加顏色
 - Python 版（`../ASCII_animation`）已經不再維護，不要去改它；`scripts/make_fixtures.py` 只產生還是一對一移植的部分
 - `src/core/` 不能碰 DOM、`window`、`performance` 以外的瀏覽器 API（測試在 Node 跑）
@@ -42,4 +42,4 @@ ASCII 保齡球的網頁版：把 `../ASCII_animation`（Python 終端機版）�
 
 - 註解、文件、介面文字用繁體中文，口吻跟現有的一樣（白話、說明為什麼）
 - 部署：推到 `main` 由 `.github/workflows/deploy.yml` 自動發佈；`vite.config.ts` 的 `base: './'` 不要改成絕對路徑
-- 之後的計畫（Three.js 等）寫在 README 的「之後的計畫」，做之前先看那裡；顏色、光暈、字型校正、CRT 濾鏡的做法在 README 的「畫面效果」
+- 之後的計畫寫在 README 的「之後的計畫」，做之前先看那裡（Three.js 已經決定不做）；顏色、光暈、字型校正、CRT 濾鏡的做法在 README 的「畫面效果」

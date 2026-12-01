@@ -84,6 +84,17 @@ export function boxBlur(a: Float32Array, tmp: Float32Array, W: number, H: number
 }
 
 /**
+ * 螢幕每更新幾次，畫一格（gap 是量到的更新間隔，毫秒；maxFps 是最多想畫幾格）。
+ * 只有 120 Hz 以上的螢幕才隔幾次畫一格：120 Hz → 2（60 fps）、144 Hz → 2（72）、240 Hz → 4（60）；
+ * 60～110 Hz 每次都畫（最差是剛超過 111 Hz 時隔一次畫一格，大約 55 fps）。不用「離上一格不到 1/60 秒就跳過」：那樣 90 Hz 的螢幕會變成隔一次畫一格，只剩 45 fps
+ * （75 Hz 剩 37.5、144 Hz 剩 48），比不限還不順。
+ */
+export function drawEvery(gap: number, maxFps: number): number {
+  if (!(gap > 0)) return 1
+  return Math.max(1, Math.floor(1000 / gap / maxFps + 0.15))
+}
+
+/**
  * 記最近 n 格之間隔了多久（毫秒），看是不是一直很卡。
  * 用中位數：出手那一格要算整球的物理（幾十毫秒），偶爾卡一下不算；超過 250 ms 的（分頁切到背景、換畫面）不記。
  * 還沒記滿 n 格之前 median() 是 0。

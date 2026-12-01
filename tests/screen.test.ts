@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { CHARS, Frame, INK, LITERAL, MAT, put, putBanner, render } from '../src/core/render'
-import { FrameWatch, INK_TOL, boxBlur, fitRamp } from '../src/platform/calibrate'
+import { FrameWatch, INK_TOL, boxBlur, drawEvery, fitRamp } from '../src/platform/calibrate'
 import data from './fixtures/render.json'
 import { toView, type JsonView } from './helpers'
 
@@ -49,6 +49,17 @@ describe('Grid.mat：每一格畫的是什麼', () => {
     const row = 5 + 3
     const ms = new Set(Array.from(grid.mat.subarray(row * grid.W, (row + 1) * grid.W), (m) => m))
     expect(ms.has(MAT.STRIKE | LITERAL)).toBe(true)
+  })
+
+  it('連續全倒的大字：DOUBLE 跟 STRIKE! 同色，TURKEY! 自己一種顏色；每個字母都有字形', () => {
+    for (const [word, m] of [['DOUBLE', MAT.STRIKE], ['TURKEY!', MAT.TURKEY]] as const) {
+      const { grid } = view('aim-0-20')
+      putBanner(grid, word, 5)
+      const row = Array.from(grid.mat.subarray(8 * grid.W, 9 * grid.W))
+      expect(row.includes(m | LITERAL), word).toBe(true)
+      const lines = grid.lines().slice(6, 11).join('')
+      expect(lines.includes('#'), word).toBe(true)
+    }
   })
 })
 
@@ -106,6 +117,21 @@ describe('光暈的模糊（boxBlur）', () => {
       for (let p = 0; p < passes; p++) want = slowBlur(want, W, H, rx, ry)
       a.forEach((v, k) => expect(v, `rx=${rx} ry=${ry} passes=${passes} 第 ${k} 格`).toBeCloseTo(want[k], 5))
     }
+  })
+})
+
+describe('螢幕每更新幾次畫一格（drawEvery）', () => {
+  it('120 Hz 以上才隔幾次畫一格；75、90 Hz 每次都畫（不能掉到 45 fps）', () => {
+    const fps = (hz: number): number => hz / drawEvery(1000 / hz, 60)
+    expect(fps(60)).toBe(60)
+    expect(fps(75)).toBe(75)
+    expect(fps(90)).toBe(90)
+    expect(fps(120)).toBe(60)
+    expect(fps(144)).toBe(72)
+    expect(fps(240)).toBe(60)
+    expect(fps(30)).toBe(30) // iPhone 低耗電模式
+    expect(drawEvery(0, 60)).toBe(1) // 還沒量到
+    for (let hz = 30; hz <= 360; hz += 1) expect(fps(hz), `${hz} Hz`).toBeGreaterThanOrEqual(Math.min(hz, 55))
   })
 })
 

@@ -24,7 +24,8 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { BALL_TYPES, ballType } from '../src/core/balls'
 import { Ball, DECK, OIL_LEN, SIM_DT, Throw, approach, laneOil, play, type Approach } from '../src/core/physics'
 import { PyRandom, degrees, radians } from '../src/core/py'
-import { BALL_R, LANE_LEN, boardX } from '../src/core/world'
+import { SPARES } from '../src/core/spares'
+import { BALL_R, LANE_LEN, SPOTS, boardX } from '../src/core/world'
 
 // ── USBC 的實測（Pin Carry Study, Bowl Expo 2009，"ALL APPROVED PINS" 三張圖，從圖上讀的，誤差約 ±2%）────
 // 橫軸是球離 1 號瓶中線多遠（吋，往 3 號瓶那邊），從 0.5 到 5.5 每 0.25 吋一點。
@@ -48,9 +49,10 @@ const ANGLES = [0, 1, 2, 4, 6] // 0°、1° 是直球的範圍，USBC 沒量
 type Task =
   | { kind: 'pins'; offset: number; angle: number; v: number; n: number; seed: number }
   | { kind: 'ball'; key: string; power: number; board: number; aim: number; n: number; seed: number }
+  | { kind: 'spare'; pins: number[]; key: string; power: number; board: number; aim: number; n: number; seed: number }
 
 interface Tally {
-  strikes: number
+  strikes: number // 全倒（技術球：解掉）幾次
   ten: number // 只剩 10 號瓶
   pins: number // 總共打倒幾支
   leaves: [string, number][] // 剩下哪些瓶（"5"、"7-10"……）出現幾次
@@ -85,6 +87,15 @@ function runTask(task: Task): Tally {
   for (let i = 0; i < task.n; i++) {
     if (task.kind === 'pins') {
       count(t, play(rollIn(task.offset, task.angle, task.v), OIL_LEN, rng)!.down)
+    } else if (task.kind === 'spare') {
+      // 跟遊戲裡一樣的順序，只是只擺這幾支瓶
+      const th = ballType(task.key).throw(task.power, rng)
+      const oil = laneOil(rng)
+      const down = play(approach(th.ball(boardX(task.board), radians(task.aim)), oil), oil, rng, task.pins)!.down
+      const n = task.pins.filter((p) => down[p]).length
+      t.pins += n
+      if (n === task.pins.length) t.strikes++
+      else if (n === task.pins.length - 1) t.ten++ // 只差一支（給第二輪挑組合用）
     } else {
       // 跟 Game.release() 一樣的順序：出手（含誤差）→ 這一球的油 → 滾 → 撞瓶
       const th = ballType(task.key).throw(task.power, rng)
@@ -266,21 +277,96 @@ async function balls(): Promise<void> {
   console.log(`\n  （${((Date.now() - t0) / 1000).toFixed(1)} 秒）`)
 }
 
+// ── 第 3 部分：技術球 ────────────────────────────────────────────
+/** 沒有誤差、油長正好 OIL_LEN 時，球在這幾個 z 的 x（還沒到就掉溝或停下來的回傳 null） */
+function pathX(key: string, power: number, board: number, aim: number, zs: readonly number[]): number[] | null {
+  const bt = ballType(key)
+  const th = new Throw(bt.speedAt(power), mid(bt.rev) * bt.revScale(power), radians(mid(bt.axis)), radians(mid(bt.tilt)), mid(bt.loft))
+  const ball = th.ball(boardX(board), radians(aim))
+  const out: number[] = []
+  for (const z of zs) {
+    while (ball.z < z) {
+      ball.step(SIM_DT, OIL_LEN, false)
+      if (ball.gutter || ball.vz < 1) return null
+    }
+    out.push(ball.x)
+  }
+  return out
+}
+
+/**
+ * 每個球瓶陣在遊戲裡最多能解掉幾成：照玩家的操作（站位、方向）找最好的幾組，含出手誤差、油的變化，
+ * 跟職業選手的解掉率（spares.ts 的 real）比。真實的職業選手會挑最好的打法，所以比的是「最好的那一組」。
+ *   第一輪：球（沒有誤差時）會經過某支瓶旁邊的站位＋方向，每組丟 N1 球
+ *   第二輪：解掉最多的幾組（附近的組合加起來算，出手誤差本來就會散到隔壁；都沒解掉就挑只差一支最多的）各丟 N 球
+ * BALL、POWER 換球種、力道（預設直球、0.8：補中一般用直球），ONLY=7-10,4-6 只量這幾個。
+ */
+async function spares(): Promise<void> {
+  const t0 = Date.now()
+  const key = process.env.BALL ?? 'STRAIGHT'
+  const power = Number(process.env.POWER ?? 0.8)
+  const N1 = Number(process.env.N1 ?? 12)
+  const N2 = Number(process.env.N ?? 400)
+  const TOP = 4
+  const only = process.env.ONLY?.split(',')
+  const sets = SPARES.filter((s) => !only || only.includes(s.id))
+  type Combo = { set: number; board: number; aim: number }
+  const combos: Combo[] = []
+  sets.forEach((st, si) => {
+    const zs = st.pins.map((p) => SPOTS[p][1] - 0.1)
+    for (let board = 5; board <= 35; board++) {
+      for (let a = -30; a <= 30; a += 2) {
+        const xs = pathX(key, power, board, a / 10, zs)
+        if (xs && st.pins.some((p, k) => Math.abs(xs[k] - SPOTS[p][0]) < BALL_R + 0.12)) combos.push({ set: si, board, aim: a / 10 })
+      }
+    }
+  })
+  const task = (c: Combo, n: number, seed: number): Task =>
+    ({ kind: 'spare', pins: [...sets[c.set].pins], key, power, board: c.board, aim: c.aim, n, seed })
+  const r1 = await runAll(combos.map((c, i) => task(c, N1, 70000 + i)))
+  const best: Combo[] = []
+  sets.forEach((_, si) => {
+    const mine = combos.map((c, i) => ({ c, t: r1[i] })).filter((e) => e.c.set === si)
+    const around = (e: (typeof mine)[number], f: (t: Tally) => number): number => mine
+      .filter((o) => Math.abs(o.c.board - e.c.board) <= 1 && Math.abs(o.c.aim - e.c.aim) <= 0.21)
+      .reduce((s, o) => s + f(o.t), 0)
+    const ranked = mine.map((e) => ({ e, s: around(e, (t) => t.strikes), m: around(e, (t) => t.ten), own: e.t.strikes }))
+      .sort((a, b) => b.s - a.s || b.own - a.own || b.m - a.m)
+    best.push(...ranked.slice(0, TOP).map((r) => r.e.c))
+  })
+  const r2 = await runAll(best.map((c, i) => task(c, N2, 110000 + i)))
+
+  console.log(`\n3. 技術球：照玩家的操作找最好的站位＋方向（${ballType(key).name}、力道 ${power}，含出手誤差；最好的 ${TOP} 組各丟 ${N2} 球）`)
+  console.log('   職業選手：Slate 2015 年分析 PBA 比賽（約 44.7 萬格）的解掉率；「解得掉的組合」是第一輪至少解掉一次的站位＋方向\n')
+  console.log(`  ${'球瓶陣'.padEnd(12)}  職業選手   遊戲最好的一組          解得掉的組合`)
+  sets.forEach((st, si) => {
+    const mine = r1.filter((_, i) => combos[i].set === si)
+    const tried = best.map((c, i) => ({ c, t: r2[i] })).filter((e) => e.c.set === si).sort((a, b) => b.t.strikes - a.t.strikes)
+    const top = tried[0]
+    const rate = top ? (100 * top.t.strikes) / N2 : 0
+    const real = st.real === null ? '     ' : `${pad(st.real.toFixed(1), 4)}%`
+    const where = top ? `站第 ${pad(top.c.board, 2)} 片 方向 ${pad(top.c.aim.toFixed(1), 4)}°` : '（球到不了）'
+    console.log(`  ${st.id.padEnd(12)}  ${real}      ${pad(rate.toFixed(1), 5)}%  ${where}   ${pad(mine.filter((t) => t.strikes > 0).length, 3)}/${pad(mine.length, 3)}`)
+  })
+  console.log(`\n  （${((Date.now() - t0) / 1000).toFixed(1)} 秒）`)
+}
+
 // ── 進入點 ───────────────────────────────────────────────────────
 if (isMainThread) {
   const args = process.argv.slice(2)
-  const part = args[0] === 'pins' || args[0] === 'balls' ? args.shift() : undefined
+  const part = args[0] === 'pins' || args[0] === 'balls' || args[0] === 'spares' ? args.shift() : undefined
   for (const kv of args) {
     const m = /^([A-Z_]+)=(-?[0-9.]+(?:e-?[0-9]+)?)$/.exec(kv)
     if (!m || !(m[1] in DECK)) {
-      console.error(`用法：pnpm carry [pins|balls] [參數=值 ...]\n可以改的參數：${Object.keys(DECK).join(' ')}`)
+      console.error(`用法：pnpm carry [pins|balls|spares] [參數=值 ...]\n可以改的參數：${Object.keys(DECK).join(' ')}`)
       process.exit(1)
     }
     overrides[m[1]] = Number(m[2])
   }
   if (args.length) console.log(`改了參數：${args.join(' ')}`)
-  if (part !== 'balls') await pins()
-  if (part !== 'pins') await balls()
+  if (part === undefined || part === 'pins') await pins()
+  if (part === undefined || part === 'balls') await balls()
+  if (part === undefined || part === 'spares') await spares()
 } else {
   overrides = workerData as Overrides
   applyOverrides(overrides)

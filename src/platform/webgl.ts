@@ -144,6 +144,9 @@ export class WebGLScreen {
   private fbo: WebGLFramebuffer | null = null
   private atlasOf: AsciiScreen | null = null // 現在的圖集是哪個畫面的、第幾版
   private atlasVer = -1
+  // 上一次 pack() 的是哪一格、用什麼設定：都一樣的話（畫面靜止時）不用再算、再上傳
+  private packed: { grid: Grid; color: boolean; glow: boolean; atlas: number; pal: number } | null = null
+  private shownCrt: boolean | null = null // 畫面上現在是不是 CRT 畫的（null = 還沒畫過）
   private cells = new Uint8Array(0)
   private glow = new Uint8ClampedArray(0)
   private gridW = 0 // 每格資料的貼圖大小
@@ -235,6 +238,8 @@ export class WebGLScreen {
     this.fboTex = this.texture(gl.LINEAR)
     this.fbo = gl.createFramebuffer()
     this.atlasOf = null
+    this.packed = null
+    this.shownCrt = null
     this.gridW = this.gridH = this.fboW = this.fboH = 0
     this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
@@ -244,6 +249,7 @@ export class WebGLScreen {
   /**
    * 畫一格：screen 是這個畫面的字元圖集、格子大小（Canvas 2D 那一層），crt = 要不要加 CRT 濾鏡。
    * 畫面的大小、位置跟 screen.canvas 一樣（CSS）。畫不出來（context 掉了、畫面太大）回傳 false，這時改用 Canvas 2D 畫。
+   * 畫面靜止時傳同一個 Grid 進來就好：每格的資料不重算、不重傳，沒開 CRT 的話連畫都不用畫。
    */
   draw(screen: AsciiScreen, grid: Grid, look: Look, crt: boolean): boolean {
     if (this.lost || !this.ascii || !this.crt) return false
@@ -267,33 +273,44 @@ export class WebGLScreen {
       this.atlasVer = screen.atlasVersion
     }
 
-    // 每格的資料、光暈
+    // 每格的資料、光暈：跟上一次是同一格、設定也一樣（畫面靜止時，畫面會傳同一個 Grid 進來）就不用重算、重傳
     if (W !== this.gridW || H !== this.gridH) {
       this.cells = new Uint8Array(W * H * 4)
       this.glow = new Uint8ClampedArray(W * H * 4)
-      for (const t of [this.cellTex, this.glowTex]) {
+      // 各自綁在自己的單元上（綁在第 0 個的話會換掉字元圖集，那一格就畫錯了）
+      for (const [unit, t] of [[gl.TEXTURE1, this.cellTex], [gl.TEXTURE2, this.glowTex]] as const) {
+        gl.activeTexture(unit)
         gl.bindTexture(gl.TEXTURE_2D, t)
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
       }
       this.gridW = W
       this.gridH = H
+      this.packed = null
     }
-    screen.pack(grid, look, this.cells, look.glow ? this.glow : null)
-    gl.activeTexture(gl.TEXTURE1)
-    gl.bindTexture(gl.TEXTURE_2D, this.cellTex)
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, this.cells)
-    gl.activeTexture(gl.TEXTURE2)
-    gl.bindTexture(gl.TEXTURE_2D, this.glowTex)
-    if (look.glow) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, this.glow)
+    const p = this.packed
+    const same = p !== null && p.grid === grid && p.color === look.color && p.glow === look.glow
+      && p.atlas === screen.atlasVersion && p.pal === screen.paletteVersion && this.atlasOf === screen
+    if (!same) {
+      screen.pack(grid, look, this.cells, look.glow ? this.glow : null)
+      gl.activeTexture(gl.TEXTURE1)
+      gl.bindTexture(gl.TEXTURE_2D, this.cellTex)
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, this.cells)
+      gl.activeTexture(gl.TEXTURE2)
+      gl.bindTexture(gl.TEXTURE_2D, this.glowTex)
+      if (look.glow) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, this.glow)
+      this.packed = { grid, color: look.color, glow: look.glow, atlas: screen.atlasVersion, pal: screen.paletteVersion }
+    }
 
     // 輸出的大小、位置跟字元 canvas 一樣（CSS）；開了 CRT 的話解析度最多 2 倍
     const scale = crt ? Math.min(dpr, OUT_DPR) / dpr : 1
     const ow = Math.max(1, Math.round(sw * scale))
     const oh = Math.max(1, Math.round(sh * scale))
     const cs = this.canvas
+    let resized = false
     if (cs.width !== ow || cs.height !== oh) {
-      cs.width = ow
+      cs.width = ow // 改大小會清掉畫面，一定要重畫
       cs.height = oh
+      resized = true
     }
     const ss = screen.canvas.style
     const st = cs.style
@@ -302,39 +319,52 @@ export class WebGLScreen {
     if (st.width !== ss.width) st.width = ss.width
     if (st.height !== ss.height) st.height = ss.height
 
+    // 畫面沒變、也沒開 CRT（CRT 會閃爍、捲動，每一格都要畫）：上一格還留在畫面上，什麼都不用畫。
+    // 沒有呼叫任何畫圖指令的話，瀏覽器就繼續顯示上一次畫好的畫面（preserveDrawingBuffer 是 false 也一樣）
+    if (same && !crt && this.shownCrt === false && !resized) {
+      this.last = 0
+      this.watch.clear()
+      return true
+    }
+    // 開著 CRT、畫面沒變的話，第 1 步上一格畫好的貼圖還在，只要重畫第 2 步（閃爍、捲動）
+    const fboReady = crt && same && this.shownCrt === true && sw === this.fboW && sh === this.fboH
+    this.shownCrt = crt
+
     // 第 1 步：字元
-    if (crt) {
-      gl.activeTexture(gl.TEXTURE3)
-      gl.bindTexture(gl.TEXTURE_2D, this.fboTex)
-      if (sw !== this.fboW || sh !== this.fboH) {
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, sw, sh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+    if (!fboReady) {
+      if (crt) {
+        gl.activeTexture(gl.TEXTURE3)
+        gl.bindTexture(gl.TEXTURE_2D, this.fboTex)
+        if (sw !== this.fboW || sh !== this.fboH) {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, sw, sh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+          gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo)
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.fboTex, 0)
+          this.fboW = sw
+          this.fboH = sh
+        }
+        gl.bindTexture(gl.TEXTURE_2D, null) // 畫進這張貼圖的時候不能同時拿它來讀
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo)
-        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.fboTex, 0)
-        this.fboW = sw
-        this.fboH = sh
+      } else {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       }
-      gl.bindTexture(gl.TEXTURE_2D, null) // 畫進這張貼圖的時候不能同時拿它來讀
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo)
-    } else {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      gl.viewport(0, 0, sw, sh)
+      const a = this.ascii
+      gl.useProgram(a.prog)
+      gl.uniform1i(a.u.u_atlas, 0)
+      gl.uniform1i(a.u.u_cells, 1)
+      gl.uniform1i(a.u.u_glow, 2)
+      gl.uniform2i(a.u.u_cell, cw, ch)
+      gl.uniform2i(a.u.u_size, sw, sh)
+      gl.uniform1i(a.u.u_flip, crt ? 0 : 1)
+      gl.uniform1i(a.u.u_color, look.color ? 1 : 0)
+      gl.uniform1i(a.u.u_glowOn, look.glow ? 1 : 0)
+      if (look.color) {
+        const p = screen.palette
+        for (let k = 0; k < p.length; k++) this.pal[k] = p[k] / 255
+        gl.uniform3fv(a.u.u_pal, this.pal)
+      }
+      gl.drawArrays(gl.TRIANGLES, 0, 3)
     }
-    gl.viewport(0, 0, sw, sh)
-    const a = this.ascii
-    gl.useProgram(a.prog)
-    gl.uniform1i(a.u.u_atlas, 0)
-    gl.uniform1i(a.u.u_cells, 1)
-    gl.uniform1i(a.u.u_glow, 2)
-    gl.uniform2i(a.u.u_cell, cw, ch)
-    gl.uniform2i(a.u.u_size, sw, sh)
-    gl.uniform1i(a.u.u_flip, crt ? 0 : 1)
-    gl.uniform1i(a.u.u_color, look.color ? 1 : 0)
-    gl.uniform1i(a.u.u_glowOn, look.glow ? 1 : 0)
-    if (look.color) {
-      const p = screen.palette
-      for (let k = 0; k < p.length; k++) this.pal[k] = p[k] / 255
-      gl.uniform3fv(a.u.u_pal, this.pal)
-    }
-    gl.drawArrays(gl.TRIANGLES, 0, 3)
 
     // 第 2 步：CRT 濾鏡
     const now = performance.now()
@@ -368,10 +398,11 @@ export class WebGLScreen {
     return this.watch.median() > 40
   }
 
-  /** 換畫面：之前量的時間不算 */
+  /** 換畫面：之前量的時間不算；畫布搬到新的畫面區，下一格一定要畫 */
   resetWatch(): void {
     this.watch.clear()
     this.last = 0
+    this.shownCrt = null
   }
 }
 

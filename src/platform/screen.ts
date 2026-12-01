@@ -31,7 +31,8 @@ export type RGB = readonly [number, number, number]
 
 /**
  * 每種東西的顏色（乘在灰階的字上，所以 255 = 不變暗）。
- * 木頭的球道是暖色、溝槽和擋板偏冷，瓶頸的紅線是紅的，大字用亮色；球的顏色由畫面依球種另外設定（setColor）。
+ * 木頭的球道是暖色、溝槽和擋板偏冷，瓶頸的紅線是紅的，大字用亮色（DOUBLE 跟 STRIKE! 同色）；
+ * 球的顏色由畫面依球種另外設定（setColor）。
  */
 const PALETTE: Record<keyof typeof MAT, RGB> = {
   NONE: [255, 255, 255],
@@ -53,6 +54,7 @@ const PALETTE: Record<keyof typeof MAT, RGB> = {
   STRIKE: [255, 206, 60],
   SPARE: [80, 214, 255],
   GUTTER_WORD: [255, 96, 80],
+  TURKEY: [255, 140, 40], // 火雞：比 STRIKE! 的金色再橘一點
 }
 
 /** 光暈：比 threshold 亮的部分才發光；模糊的半徑以格為單位（格子是 1 : 2，直的半徑一半，看起來才是圓的） */
@@ -113,6 +115,8 @@ export class AsciiScreen {
   calibration: RampFit | null = null
   /** 圖集重建一次就加 1（WebGL 看到變了才重新上傳） */
   atlasVersion = 0
+  /** 顏色改一次就加 1（光暈的顏色跟著字，畫面沒變但顏色變了也要重畫） */
+  paletteVersion = 0
   cols = 0
   rows = 0
   cw = 0 // 一格的寬、高（實體像素）
@@ -133,11 +137,14 @@ export class AsciiScreen {
     if (opt.tint) this.setColor(MAT.NONE, opt.tint)
   }
 
-  /** 改某一種東西的顏色（例如球的顏色跟著球種變） */
+  /** 改某一種東西的顏色（例如球的顏色跟著球種變）。每一格都可以呼叫，顏色真的變了才算一次新版（paletteVersion） */
   setColor(m: number, [r, g, b]: RGB): void {
-    this.pal[m * 3] = r
-    this.pal[m * 3 + 1] = g
-    this.pal[m * 3 + 2] = b
+    const p = this.pal
+    if (p[m * 3] === r && p[m * 3 + 1] === g && p[m * 3 + 2] === b) return
+    p[m * 3] = r
+    p[m * 3 + 1] = g
+    p[m * 3 + 2] = b
+    this.paletteVersion++
   }
 
   /** 依可用的空間（CSS 像素）決定格數和格子大小。格數或大小有變就回傳 true（要重建 Frame）。 */
