@@ -2,7 +2,7 @@
  * 一般比賽的計分（core/match.ts）。這是網頁版才有的，沒有 Python 對照，改用已知答案的局來檢查。
  */
 import { describe, expect, it } from 'vitest'
-import { FRAMES, TenPin, progress, score, scoreSheet, strikeStreak, strikeTitle, streakWord, techPoints, techSpares, type Shot } from '../src/core/match'
+import { FRAMES, TenPin, matchStats, progress, score, scoreSheet, sheetText, strikeStreak, strikeTitle, streakWord, techPoints, techSpares, type Shot } from '../src/core/match'
 import { ALL_PINS } from '../src/core/physics'
 
 /**
@@ -98,6 +98,42 @@ describe('一般比賽的計分', () => {
     const fresh = { strike: true }
     rules.settle(fresh as never, [])
     expect(fresh.strike).toBe(true)
+  })
+})
+
+describe('一局的統計和分享用的記分表', () => {
+  it('經典的範例：全倒 5／11、補中 2／6', () => {
+    // X 7/ 9- X -8 8/ -6 X X X81：擺滿十支丟了 11 球（第 10 格的 X 之後又擺滿一次），打剩下的瓶 6 球
+    const { rules, history } = bowl([10, 7, 3, 9, 0, 10, 0, 8, 8, 2, 0, 6, 10, 10, 10, 8, 1])
+    const p = progress(history)
+    expect(matchStats(p, rules.tech(history))).toEqual({ score: 167, tech: 0, strikes: 5, strikeChances: 11, spares: 2, spareChances: 6 })
+    expect(sheetText(p, [])).toEqual([
+      '一般比賽　167 分',
+      '|  1|  2|  3|  4|  5|  6|  7|  8|  9| 10|',
+      '|  X| 7/| 9-|  X| -8| 8/| -6|  X|  X|X81|',
+      '| 20| 39| 48| 66| 74| 84| 90|120|148|167|',
+    ])
+  })
+
+  it('滿分：全倒 12／12，寫完美局', () => {
+    const { rules, history } = bowl(Array(12).fill(10))
+    const s = matchStats(progress(history), rules.tech(history))
+    expect([s.strikes, s.strikeChances, s.spareChances]).toEqual([12, 12, 0])
+    expect(sheetText(progress(history), [])[0]).toBe('一般比賽　300 分　完美局！')
+  })
+
+  it('第 10 格全倒後第二球沒打光，第三球算補中的機會', () => {
+    const { rules, history } = bowl([...Array(18).fill(0), 10, 7, 3])
+    const s = matchStats(progress(history), rules.tech(history))
+    expect([s.strikes, s.strikeChances, s.spares, s.spareChances]).toEqual([1, 11, 1, 10])
+  })
+
+  it('打到一半：寫打到第幾格，還沒丟的格子空白', () => {
+    const { history } = bowl([10, 7])
+    const t = sheetText(progress(history), [])
+    expect(t[0]).toBe('一般比賽　打到第 2 格　目前 0 分')
+    expect(t[2]).toBe('|  X|  7|   |   |   |   |   |   |   |   |')
+    expect(t[3]).toBe('|   |   |   |   |   |   |   |   |   |   |')
   })
 })
 

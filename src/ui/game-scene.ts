@@ -41,7 +41,7 @@
 import { aimTarget, shownBoard } from '../core/aim'
 import { BALL_TYPES } from '../core/balls'
 import { FreePlay, Game, HELP, SEED, meterText, resultText, type Phase, type ShotResult } from '../core/game'
-import { FRAMES, TenPin, score, scoreSheet, spareBanner, strikeStreak, strikeTitle, streakWord, techPoints } from '../core/match'
+import { FRAMES, TenPin, matchStats, score, scoreSheet, sheetText, spareBanner, strikeStreak, strikeTitle, streakWord, techPoints } from '../core/match'
 import { PyRandom } from '../core/py'
 import { liftFrame, pinInset, portraitFit, type Inset, type LensArea, type PortraitFit } from '../core/lens'
 import { FIT_ASPECT, Frame, MAT, putAimMark, putArrows, putBanner, putInset, render, type Grid } from '../core/render'
@@ -50,8 +50,9 @@ import { BONUS, LEVEL_NAME, SPARES, SpareChallenge, bestShot, cleared, findSplit
 import { speaker, type Jingle } from '../platform/audio'
 import { bindButton, bindDrag, bindTap, inputMode, onInputMode } from '../platform/input'
 import { HAND_NAME, player, toggleDetails, toggleHand, toggleLens } from '../platform/player'
-import { addSpareTry, setLastSpare, spareRecord } from '../platform/records'
+import { addMatchGame, addSpareTry, matchRecord, matchSummary, setLastSpare, spareRecord } from '../platform/records'
 import { display } from '../platform/settings'
+import { canShare, shareText } from '../platform/share'
 import { DisplayButtons } from './display-buttons'
 import { pinArt } from './pin-art'
 import { BALL_COLORS, BOWLING_FIT, BOWLING_GLYPHS, BOWLING_SCREEN, PORTRAIT_FIT, isPortrait, type Navigate, type Scene } from './scene'
@@ -69,13 +70,14 @@ const TOUCH_HELP: Record<Phase, string> = {
 }
 
 /** 這個畫面會用到的按鍵（C、G、V、M 畫面和聲音的設定在 main.ts）；up、down 是選單裡選項目用的 */
-const KEYS = ['left', 'right', 'up', 'down', 'space', 'enter', 'esc', 'backspace', 'tab', 'q', 'z', 'r', 'i', 'h', '[', ']']
+const KEYS = ['left', 'right', 'up', 'down', 'space', 'enter', 'esc', 'backspace', 'tab', 'q', 'z', 'r', 'i', 'h', 's', '[', ']']
 
 type Layout = 'overlay' | 'portrait'
 
 /** 換球的提示框顯示幾秒（之後淡掉） */
 const TOAST_TIME = 1.4
 const HINT_TIME = 4 // 技術球的提示框顯示幾秒
+const NOTICE_TIME = 2 // 「已複製記分表」這種短訊息在下面的說明那一行顯示幾秒
 const THINK_BUDGET = 4 // 出手後每一格最多花幾毫秒算球瓶區（見 Game.think()；60 fps 一格 16.7 ms）
 const STILL_AFTER = 1.5 // 球瓶停下來（記錄播完）幾秒後畫面就不會再變：STRIKE!、SPARE 大字最晚在這之前停止閃爍
 const SLOW_HOLD = 0.8 // 慢動作重播播完後，停在最後一格多久才回到結果
@@ -164,6 +166,9 @@ export class GameScene implements Scene {
   private settled: ShotResult | null = null // 一般比賽：已經用 TenPin.settle() 修正過的那一球
   private spare: SpareSet | null // 技術球才有
   private counted = 0 // 技術球：history 的前幾球已經記進個人記錄了
+  private savedGame: readonly unknown[] | null = null // 一般比賽：已經記進個人記錄的那一局（history；重新開始會換一份新的）
+  private newBest = false // 一般比賽：剛打完的這一局破了最高分
+  private notice: { text: string; until: number } | null = null // 下面的說明那一行暫時改寫的短訊息（flash()）
   private sheet: HTMLElement | null = null
   private cells: SheetCell[] = []
   private sheetOf: { history: readonly unknown[]; n: number } | null = null // 記分表現在畫的是哪一份 history
@@ -234,6 +239,8 @@ export class GameScene implements Scene {
     lensItem: h('button', { class: 'btn' }, h('span'), h('span', { class: 'key key-only' }, 'Z')),
     fullItem: h('button', { class: 'btn' }),
     restartItem: h('button', { class: 'btn' }),
+    shareItem: h('button', { class: 'btn' }, h('span'), h('span', { class: 'key key-only' }, 'S')),
+    matchStats: h('div', { class: 'popup-stats' }), // 一般比賽的個人記錄（最高分、平均、全倒率）
     hintItem: h('button', { class: 'btn' }, '提示', h('span', { class: 'key key-only' }, 'H')),
     prevItem: h('button', { class: 'btn' }, '‹ 上一個', h('span', { class: 'key key-only' }, '[')),
     nextItem: h('button', { class: 'btn' }, '下一個 ›', h('span', { class: 'key key-only' }, ']')),
@@ -355,8 +362,21 @@ export class GameScene implements Scene {
     this.counted = h.length
   }
 
+  /** 一般比賽：打完 10 格就把這一局記進個人記錄（只記一次；看結果時才進 history，跳過也一樣） */
+  private recordMatch(): void {
+    const m = this.match
+    const h = this.game.history
+    if (m === null || this.savedGame === h || !m.over(h)) return
+    this.savedGame = h
+    this.newBest = addMatchGame(matchStats(m.progress(h), m.tech(h))).best
+  }
+
   key(name: string, when: number, repeat: boolean): boolean {
     if (!KEYS.includes(name)) return false
+    if (name === 's') {
+      if (!repeat && this.match) void this.share()
+      return this.match !== null
+    }
     if (name === 'z') {
       if (!repeat) this.switchLens()
       return true
@@ -416,6 +436,10 @@ export class GameScene implements Scene {
     this.lensText()
     setText(e.fullItem, document.fullscreenElement ? '離開全螢幕' : '全螢幕')
     setText(e.restartItem, '重新開始這一局')
+    if (this.match) {
+      setText(e.shareItem.firstChild as HTMLElement, canShare(inputMode() === 'touch') ? '分享記分表' : '複製記分表')
+      setText(e.matchStats, matchSummary(matchRecord()) ?? '還沒打完過一局（打完 10 格會記下最高分、平均、全倒率）')
+    }
     // 字都寫好、顯示出來以後才選（要量位置、捲到看得到）。技術球先選好現在練的那一個（方向鍵一按就是隔壁的球瓶陣）；其他選第一個
     e.popup.classList.add('open')
     const cur = this.popupItems.findIndex((it) => it.spare === this.spare && it.spare !== undefined)
@@ -509,7 +533,7 @@ export class GameScene implements Scene {
           add(e.prevItem, () => this.switchSpare(-1)), add(e.hintItem, () => this.hint()), add(e.nextItem, () => this.switchSpare(1))),
         ...groups)
     } else if (this.match) {
-      main = section('這一局', grid(add(e.restartItem, () => this.restart())))
+      main = section('這一局', e.matchStats, grid(add(e.restartItem, () => this.restart()), add(e.shareItem, () => void this.share())))
     }
     const aim = section('瞄準', grid(add(e.lensItem, () => this.switchLens()), add(e.handItem, () => this.switchHand())))
     const looks = d.items.map((it) => add(it.el, it.act))
@@ -637,6 +661,28 @@ export class GameScene implements Scene {
     this.closePopup()
   }
 
+  /**
+   * 一般比賽：分享（觸控）或複製（鍵盤、滑鼠）文字的記分表，打到一半也可以。
+   * 按鈕上的字改成結果（已複製），選單不關；選單關著（按 S）的話，下面的說明跳一下提示框。
+   */
+  private async share(): Promise<void> {
+    const m = this.match
+    if (!m) return
+    const h = this.game.history
+    const text = ['ASCII 保齡球', ...sheetText(m.progress(h), m.tech(h))].join('\n')
+    const url = location.href.split('#')[0]
+    const r = await shareText('ASCII 保齡球', text, url, inputMode() === 'touch')
+    const msg = r === 'copied' ? '已複製記分表' : r === 'failed' ? '沒辦法複製（瀏覽器不允許）' : null
+    if (msg === null) return
+    if (this.popupOpen) setText(this.el.shareItem.firstChild as HTMLElement, msg)
+    else this.flash(msg)
+  }
+
+  /** 下面的說明那一行暫時改寫成 text（NOTICE_TIME 秒） */
+  private flash(text: string): void {
+    this.notice = { text, until: performance.now() / 1000 + NOTICE_TIME }
+  }
+
   private relayout(): void {
     const layout: Layout = isPortrait() ? 'portrait' : 'overlay'
     if (layout !== this.layout) {
@@ -683,6 +729,7 @@ export class GameScene implements Scene {
     this.game.update(now)
     this.settle()
     this.record()
+    this.recordMatch()
     if (this.slow && (this.game.phase !== 'result' || now - this.slow.start > this.slow.mo.length + SLOW_HOLD)) this.stopSlow()
     this.game.tone = display.look !== 'mono'
     this.stage.screen.setColor(MAT.BALL, BALL_COLORS[this.game.ballType.key])
@@ -901,8 +948,10 @@ export class GameScene implements Scene {
     const next = over ? '再來一局' : '丟下一球'
     const slowable = phase === 'result' && canSlowMo(g.replay)
     const slowKey = slowable ? '　R 慢動作重播' : ''
-    if (this.slow) setText(e.help, keyboard ? `慢動作重播（${SLOW} 倍速）　空白鍵、R 結束` : `慢動作重播（${SLOW} 倍速）　點畫面結束`)
-    else if (this.match && phase === 'result') setText(e.help, keyboard ? `空白鍵 ${next}${slowKey}　Esc 選單` : `點畫面${next}`)
+    const shareKey = over ? '　S 複製記分表' : ''
+    if (this.notice && now < this.notice.until) setText(e.help, this.notice.text)
+    else if (this.slow) setText(e.help, keyboard ? `慢動作重播（${SLOW} 倍速）　空白鍵、R 結束` : `慢動作重播（${SLOW} 倍速）　點畫面結束`)
+    else if (this.match && phase === 'result') setText(e.help, keyboard ? `空白鍵 ${next}${shareKey}${slowKey}　Esc 選單` : over ? '點畫面再來一局（分享記分表在選單裡）' : `點畫面${next}`)
     else if (phase === 'result') setText(e.help, keyboard ? `空白鍵 再丟一球${slowKey}　Esc 選單` : TOUCH_HELP[phase])
     else if (this.spare && phase === 'position' && keyboard) setText(e.help, `${HELP[phase]}　H 提示　[ ] 換球瓶陣`)
     else setText(e.help, keyboard ? HELP[phase] : TOUCH_HELP[phase])
@@ -989,7 +1038,8 @@ export class GameScene implements Scene {
     const h = this.game.history
     const total = score(this.match!.progress(h))
     const tech = techPoints(this.match!.tech(h))
-    return `比賽結束　總分 ${total}${total === 300 ? '　完美局！' : ''}${tech > 0 ? `　技術球 +${tech}` : ''}`
+    const best = this.newBest ? '　最高分！' : ''
+    return `比賽結束　總分 ${total}${total === 300 ? '　完美局！' : best}${tech > 0 ? `　技術球 +${tech}` : ''}`
   }
 
   /** 技術球的結果框：這個陣型累計解掉幾球（含以前練的），有資料的話跟職業選手比 */

@@ -538,6 +538,14 @@ body {
   letter-spacing: 0.1em;
 }
 
+/* 一般比賽的個人記錄（選單「這一局」那一段） */
+.popup-stats {
+  color: var(--accent);
+  opacity: 0.85;
+  font-size: 0.85em;
+  line-height: 1.4;
+}
+
 /* 兩個一列（設定、瞄準），按鈕上的字比較短，左右留少一點 */
 .popup-grid {
   display: grid;
@@ -933,6 +941,13 @@ body {
   grid-column: 2;
   color: var(--dim);
   font-size: 0.9em;
+}
+
+.item-stats {
+  grid-column: 2;
+  color: var(--accent);
+  opacity: 0.85;
+  font-size: 0.85em;
 }
 
 .item.sel {

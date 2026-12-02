@@ -1,9 +1,11 @@
 /**
  * 選單：背景是淡淡的波紋，前面是四個選項。↑↓ 選擇、Enter 開始，或直接按數字鍵、用點的。
+ * 一般比賽下面多一行個人記錄（最高分、平均、全倒率，platform/records.ts），打完過一局才有。
  * 下面是畫面設定（彩色／灰階／單色、光暈、CRT 濾鏡）和音效，開始玩之前就能先關掉會頭暈的效果、在安靜的地方先關掉聲音。
  * 波紋動畫只當背景，不放進選單；頁面還在，直接開 #/wave 就看得到。
  */
 import { CHARS, SPEED, render } from '../core/wave'
+import { matchRecord, matchSummary } from '../platform/records'
 import { DisplayButtons } from './display-buttons'
 import { WAVE_TINT, type Navigate, type Scene } from './scene'
 import { Stage, h } from './stage'
@@ -14,6 +16,12 @@ const ITEMS = [
   { hash: '#/game', name: '自由練習', desc: '不計分，每一球都重新擺滿十支瓶' },
   { hash: '#/demo', name: '自動示範', desc: '一直播放隨機的全倒球' },
 ]
+
+/** 選項下面的個人記錄（只有一般比賽有，打完過一局才顯示） */
+function stats(hash: string): HTMLElement[] {
+  const text = hash === '#/match' ? matchSummary(matchRecord()) : null
+  return text ? [h('span', { class: 'item-stats' }, text)] : []
+}
 
 export class MenuScene implements Scene {
   readonly title = 'ASCII 保齡球'
@@ -29,7 +37,8 @@ export class MenuScene implements Scene {
       h('a', { class: 'item', href: it.hash },
         h('span', { class: 'item-key' }, `${i + 1}`),
         h('span', { class: 'item-name' }, it.name),
-        h('span', { class: 'item-desc' }, it.desc)))
+        h('span', { class: 'item-desc' }, it.desc),
+        ...stats(it.hash)))
     this.links.forEach((a, i) => a.addEventListener('pointerenter', () => this.select(i)))
     const full = h('button', { class: 'btn small fullscreen' }, '全螢幕')
     full.addEventListener('click', () => {

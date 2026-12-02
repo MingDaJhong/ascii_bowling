@@ -148,6 +148,55 @@ export function score(p: Progress): number {
   return s
 }
 
+/** 一局的統計（打完才記進個人記錄，platform/records.ts） */
+export interface MatchStats {
+  score: number // 正式的總分
+  tech: number // 技術球的加分（不算進 score）
+  strikes: number // 全倒幾次
+  strikeChances: number // 擺滿十支丟了幾球（第 10 格打光後重新擺滿的也算）
+  spares: number // 補中幾次
+  spareChances: number // 打剩下的瓶丟了幾球
+}
+
+/**
+ * 一局的統計。全倒率照一般的算法：分母是「擺滿十支」的球，所以 12 個全倒是 12／12；
+ * 補中率的分母是「打剩下的瓶」的球（第一球沒全倒的格子，第 10 格全倒後第二球沒打光的那一球也算）。
+ */
+export function matchStats(p: Progress, tech: readonly TechSpare[]): MatchStats {
+  const s: MatchStats = { score: score(p), tech: techPoints(tech), strikes: 0, strikeChances: 0, spares: 0, spareChances: 0 }
+  for (const b of p.balls) {
+    if (b.fresh) {
+      s.strikeChances++
+      if (b.clear) s.strikes++
+    } else {
+      s.spareChances++
+      if (b.clear) s.spares++
+    }
+  }
+  return s
+}
+
+/**
+ * 分享用的文字記分表：第一行是分數，下面三行是格數、每一球的記號、累計分數。
+ * 每一格固定 3 個字寬、靠右（全倒是「  X」，跟記分表一樣寫在右邊），用 | 隔開，貼到等寬字型的地方會對齊。
+ * 記號連在一起寫（「7/」，第 10 格「X81」）才放得進 3 個字；split 沒辦法圈，就不標。
+ */
+export function sheetText(p: Progress, tech: readonly TechSpare[]): string[] {
+  const sheet = scoreSheet(p)
+  const n = techPoints(tech)
+  const extra = n > 0 ? `（技術球 +${n}）` : ''
+  const head = p.next === null
+    ? `一般比賽　${score(p)} 分${extra}${score(p) === 300 ? '　完美局！' : ''}`
+    : `一般比賽　打到第 ${p.next.frame + 1} 格　目前 ${score(p)} 分${extra}`
+  const row = (cells: string[]): string => `|${cells.map((c) => c.padStart(3)).join('|')}|`
+  return [
+    head,
+    row(sheet.map((_, f) => String(f + 1))),
+    row(sheet.map((f) => f.slots.join('').trimEnd())),
+    row(sheet.map((f) => (f.total === null ? '' : String(f.total)))),
+  ]
+}
+
 /** 一般比賽的規則。progress() 每一格畫面都會用到，所以記住上一次的結果，history 沒變就不重算。 */
 export class TenPin implements Rules {
   name = '一般比賽'
