@@ -13,7 +13,8 @@
  * 框的位置、大小用整個站位範圍裡最不利的鏡頭位置算好就固定，換站位時框不會跳來跳去；框裡的球瓶跟著鏡頭，一直在正中間。
  *
  * 直拿的時候球瓶上面要空出小窗的高度，畫面矮的話（手機瀏覽器上下有工具列，比模擬器矮一截）不夠；
- * 這時整個主畫面往下移幾列（portraitLift()），讓出位置給小窗。
+ * 這時整個主畫面往下移幾列（portraitFit()），讓出位置給小窗。平板直拿（例如 iPad 是 3:4）比手機寬很多，
+ * 鏡頭照高度決定，球瓶離上緣很近、球已經碰到下面的字，往下移不了；這時主畫面的鏡頭拉遠一點，上下都空出來。
  */
 import { BOARD_RANGE } from './game'
 import { Frame, lensFrame } from './render'
@@ -29,6 +30,10 @@ const PAD_X = 0.12
 const PAD_TOP = 0.1
 const PAD_BOTTOM = 0.35
 const LIFT_MAX = 12 // 直拿時主畫面最多往下移幾列
+// 直拿時往下移也放不下小窗（平板），主畫面的鏡頭最多拉遠到幾倍（焦距 × 這個數）、一次試多少。
+// 0.6 大約就是橫拿的鏡頭（FIT_ASPECT 2.6 跟直式 1.7 差的那麼多），再遠球道就太小了
+const SCALE_MIN = 0.6
+const SCALE_STEP = 0.05
 
 export type LensPlace = 'side' | 'top'
 
@@ -114,27 +119,58 @@ export function pinInset(
   return null
 }
 
-/** 跟 new Frame(W, H, fitAspect) 一樣，只是整個畫面往下移 lift 列（正前方的視線落在第 H / 2 + lift 列）；透視不變 */
-export function liftFrame(W: number, H: number, fitAspect: number, lift: number): Frame {
+/**
+ * 跟 new Frame(W, H, fitAspect) 一樣，只是整個畫面往下移 lift 列（正前方的視線落在第 H / 2 + lift 列），
+ * 焦距乘上 scale（小於 1 是鏡頭拉遠，東西都往畫面中心縮）；透視不變
+ */
+export function liftFrame(W: number, H: number, fitAspect: number, lift: number, scale = 1): Frame {
   const fr = new Frame(W, H, fitAspect)
-  return lift === 0 ? fr : new Frame(W, H, 0, { focal: fr.focal, cx: fr.cx, cy: fr.cy + lift })
+  return lift === 0 && scale === 1 ? fr : new Frame(W, H, 0, { focal: fr.focal * scale, cx: fr.cx, cy: fr.cy + lift })
+}
+
+/** 直拿的主畫面：往下移幾列、鏡頭拉遠成幾倍（liftFrame() 的 lift、scale） */
+export interface PortraitFit {
+  lift: number
+  scale: number
 }
 
 /**
- * 直拿時主畫面要往下移幾列（給 liftFrame()）。直式的焦距看寬度決定，畫面矮的話球瓶離上緣很近，
+ * 直拿時主畫面要往下移幾列、鏡頭要不要拉遠（給 liftFrame()）。直式的焦距看寬度決定，畫面矮的話球瓶離上緣很近，
  * 上面又疊著記分表、「選單」，球瓶上面放不下望遠小窗（area 是小窗可以放的範圍，下緣不用管，會在球瓶上面停住）。
- * 球的下面通常只有說明的字，所以整個畫面往下移，移到小窗放得下 LENS_ZOOM 倍為止，
- * 但瞄準時的球底不能低過第 low 列（下面說明的字）；放不到 LENS_ZOOM 倍就移到小窗最大的地方（再移也不會變大就不移）。
- * 畫面夠高的話是 0，跟原本一樣。
+ *   1. 球的下面通常只有說明的字，所以先整個畫面往下移，移到小窗放得下 LENS_ZOOM 倍為止，
+ *      但瞄準時的球底不能低過第 low 列（下面說明的字）；放不到 LENS_ZOOM 倍就移到小窗最大的地方（再移也不會變大就不移）
+ *   2. 怎麼移都放不下（平板直拿：畫面比較寬，焦距改成照高度決定，球瓶在最上面、球已經碰到下面的字）才把鏡頭拉遠，
+ *      上下都空出來，再照 1. 往下移。拉越遠小窗放得越大，可是裡面的瓶是「主畫面的瓶 × 倍率」，主畫面縮小也跟著小；
+ *      挑小窗裡的瓶最大的那個（一樣大就挑拉得比較少的），拉到小窗放得下 LENS_ZOOM 倍就不用再拉
+ * 畫面夠高的話是 { lift: 0, scale: 1 }，跟原本一樣；放得下（就算倍率不大）也不拉遠，手機的畫面不變。
  */
-export function portraitLift(
+export function portraitFit(
   W: number, H: number, fitAspect: number, area: LensArea, low: number, boards: readonly [number, number] = BOARD_RANGE,
-): number {
+): PortraitFit {
+  let best: PortraitFit = { lift: 0, scale: 1 }
+  let bestSize = 0
+  for (let k = 0; 1 - k * SCALE_STEP >= SCALE_MIN - 1e-9; k++) {
+    const scale = 1 - k * SCALE_STEP
+    const [lift, zoom] = bestLift(W, H, fitAspect, scale, area, low, boards)
+    if (k === 0 && zoom > 0) return { lift, scale }
+    if (zoom * scale > bestSize + 1e-9) {
+      best = { lift, scale }
+      bestSize = zoom * scale
+    }
+    if (zoom >= LENS_ZOOM - 1e-9) break // 再拉遠，小窗也不會更大，裡面的瓶只會更小
+  }
+  return best
+}
+
+/** 鏡頭拉遠成 scale 倍時，往下移幾列小窗最大：[lift, 小窗的倍率（放不下是 0）] */
+function bestLift(
+  W: number, H: number, fitAspect: number, scale: number, area: LensArea, low: number, boards: readonly [number, number],
+): [number, number] {
   const cam = aimCamera(0) // 上下的位置跟站哪一片板無關
   let best = 0
   let bestZoom = 0
   for (let lift = 0; lift <= LIFT_MAX; lift++) {
-    const fr = liftFrame(W, H, fitAspect, lift)
+    const fr = liftFrame(W, H, fitAspect, lift, scale)
     const ball = fr.spot(cam, [0, 0, BALL_Z0])
     if (lift > 0 && (ball === null || ball[1] > low)) break
     const zoom = pinInset(fr, cam, area, 'top', boards)?.zoom ?? 0
@@ -144,7 +180,7 @@ export function portraitLift(
     }
     if (zoom >= LENS_ZOOM - 1e-9) break
   }
-  return best
+  return [best, bestZoom]
 }
 
 /** side：貼著範圍的右上角；左緣要在球道右緣的右邊（鏡頭在最左邊時球道看起來最右，用那時候算） */

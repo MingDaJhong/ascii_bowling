@@ -41,7 +41,7 @@ import { BALL_TYPES } from '../core/balls'
 import { FreePlay, Game, HELP, SEED, meterText, resultText, type Phase, type ShotResult } from '../core/game'
 import { FRAMES, TenPin, score, scoreSheet, spareBanner, strikeStreak, strikeTitle, streakWord, techPoints } from '../core/match'
 import { PyRandom } from '../core/py'
-import { liftFrame, pinInset, portraitLift, type Inset, type LensArea } from '../core/lens'
+import { liftFrame, pinInset, portraitFit, type Inset, type LensArea, type PortraitFit } from '../core/lens'
 import { FIT_ASPECT, Frame, MAT, putAimMark, putArrows, putBanner, putInset, render, type Grid } from '../core/render'
 import { SLOW, SlowMo, canSlowMo } from '../core/slowmo'
 import { BONUS, SpareChallenge, bestShot, cleared, findSplit, type SpareSet } from '../core/spares'
@@ -167,8 +167,8 @@ export class GameScene implements Scene {
   private restartArmed = false // 「重新開始這一局」按過一次了（要按兩次，免得不小心整局就沒了）
   private stage: Stage
   private fr: Frame | null = null
-  private lift = 0 // 直拿：主畫面往下移幾列（core/lens.ts 的 portraitLift()）
-  private liftDirty = true // 畫面大小變了，下次瞄準時要重量 lift
+  private fit: PortraitFit = { lift: 0, scale: 1 } // 直拿：主畫面往下移幾列、鏡頭拉遠幾倍（core/lens.ts 的 portraitFit()）
+  private liftDirty = true // 畫面大小變了，下次瞄準時要重量 fit
   private still: { key: string; fr: Frame; grid: Grid } | null = null // 畫面靜止時沿用的那一格（見 grid()）
   private layout: Layout | null = null
   private meterRows = 20
@@ -538,7 +538,7 @@ export class GameScene implements Scene {
     if (resized) this.liftDirty = true
     if (resized || this.fr === null) {
       const { cols, rows } = this.stage.screen
-      if (cols > 0) this.fr = this.layout === 'portrait' ? liftFrame(cols, rows, PORTRAIT_FIT, this.lift) : new Frame(cols, rows, FIT_ASPECT)
+      if (cols > 0) this.fr = this.layout === 'portrait' ? liftFrame(cols, rows, PORTRAIT_FIT, this.fit.lift, this.fit.scale) : new Frame(cols, rows, FIT_ASPECT)
     }
     if (this.fr === null) return
     this.fitMeter()
@@ -560,7 +560,7 @@ export class GameScene implements Scene {
   }
 
   /**
-   * 直拿：主畫面要往下移幾列，望遠小窗才放得下（core/lens.ts 的 portraitLift()）。
+   * 直拿：主畫面要往下移幾列（平板還要把鏡頭拉遠），望遠小窗才放得下（core/lens.ts 的 portraitFit()）。
    * 瞄準時量上面的字蓋到哪裡、下面的說明從哪裡開始；只在畫面大小變了之後量一次，
    * 之後字換行、換成滾球時的字都不重算，畫面才不會跳上跳下。改了的話下一格重建 Frame。
    */
@@ -570,9 +570,9 @@ export class GameScene implements Scene {
     if (fr === null || !(phase === 'position' || phase === 'direction' || phase === 'power')) return
     this.liftDirty = false
     const hud = this.layout === 'portrait' && player.lens ? this.portraitHud(fr) : null
-    const lift = hud ? portraitLift(fr.W, fr.H, PORTRAIT_FIT, this.portraitArea(fr, hud), hud.low, this.game.limits.boards) : 0
-    if (lift !== this.lift) {
-      this.lift = lift
+    const fit = hud ? portraitFit(fr.W, fr.H, PORTRAIT_FIT, this.portraitArea(fr, hud), hud.low, this.game.limits.boards) : { lift: 0, scale: 1 }
+    if (fit.lift !== this.fit.lift || fit.scale !== this.fit.scale) {
+      this.fit = fit
       this.fr = null
     }
   }

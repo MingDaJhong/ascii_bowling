@@ -2,7 +2,7 @@
  * 網頁版才有的畫面輸出（沒有 Python 對照）：
  * - render() 的 Grid.mat：每一格畫的是什麼東西（上色、光暈用）；字元、灰階不受影響（render.test.ts 照樣跟 Python 比對）
  * - putArrows()：瞄準時疊在箭頭上的 ^
- * - 望遠小窗：lensFrame()、putInset()、小窗裡的瞄準箭頭 putAimMark()、core/lens.ts 的 pinInset()；直拿時主畫面往下移（liftFrame()、portraitLift()）
+ * - 望遠小窗：lensFrame()、putInset()、小窗裡的瞄準箭頭 putAimMark()、core/lens.ts 的 pinInset()；直拿時主畫面往下移、平板拉遠（liftFrame()、portraitFit()）
  * - 觸控拖曳的加速（platform/input.ts 的 dragGain()）
  * - 球瓶區的慢動作重播（core/slowmo.ts）：鏡頭擺在哪裡、播哪一段
  * - platform/calibrate.ts：字型的墨水量校正、光暈的模糊、量畫面卡不卡
@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest'
 import { searchShot } from '../src/core/demo'
 import { SPARE_LIMITS } from '../src/core/spares'
 import { BOARD_RANGE, Game } from '../src/core/game'
-import { LENS_ZOOM, liftFrame, pinInset, portraitLift, type LensArea, type LensPlace } from '../src/core/lens'
+import { LENS_ZOOM, liftFrame, pinInset, portraitFit, type LensArea, type LensPlace } from '../src/core/lens'
 import { finish } from '../src/core/physics'
 import { PyRandom } from '../src/core/py'
 import { Replay, aimCamera } from '../src/core/replay'
@@ -281,19 +281,38 @@ describe('望遠小窗', () => {
     }
   })
 
-  describe('直拿時主畫面往下移，讓出位置給小窗（portraitLift）', () => {
+  it('liftFrame 的 scale：鏡頭拉遠，東西都往畫面中心縮，再往下移', () => {
+    const fr = new Frame(162, 94, 1.7)
+    expect(liftFrame(162, 94, 1.7, 0, 1)).toEqual(fr)
+    const far = liftFrame(162, 94, 1.7, 3, 0.7)
+    const cam = aimCamera(0)
+    for (const p of [[0, 0, 18.3], [0.5, 0.38, 19], [-0.3, 0, 5], [0, 0.1, BALL_Z0]] as Vec3[]) {
+      const [u, v] = fr.spot(cam, p)!
+      const [u2, v2] = far.spot(cam, p)!
+      expect(u2 - fr.cx).toBeCloseTo((u - fr.cx) * 0.7, 9)
+      expect(v2 - fr.cy).toBeCloseTo((v - fr.cy) * 0.7 + 3, 9)
+    }
+  })
+
+  describe('直拿時主畫面往下移、平板拉遠，讓出位置給小窗（portraitFit）', () => {
     const area = (W: number, H: number, left = 0): LensArea => ({ left, right: W, top: 6, bottom: H }) // 記分表下面
-    const zoomAt = (W: number, H: number, lift: number, left = 0): number =>
-      pinInset(liftFrame(W, H, 1.7, lift), aimCamera(0), area(W, H, left), 'top')?.zoom ?? 0
-    const ballBottom = (W: number, H: number, lift: number): number => liftFrame(W, H, 1.7, lift).spot(aimCamera(0), [0, 0, BALL_Z0])![1]
+    const zoomAt = (W: number, H: number, lift: number, left = 0, scale = 1): number =>
+      pinInset(liftFrame(W, H, 1.7, lift, scale), aimCamera(0), area(W, H, left), 'top')?.zoom ?? 0
+    const ballBottom = (W: number, H: number, lift: number, scale = 1): number =>
+      liftFrame(W, H, 1.7, lift, scale).spot(aimCamera(0), [0, 0, BALL_Z0])![1]
+    const portraitLift = (W: number, H: number, ar: LensArea, low: number): number => {
+      const fit = portraitFit(W, H, 1.7, ar, low)
+      expect(fit.scale, '手機放得下就不拉遠').toBe(1)
+      return fit.lift
+    }
 
     it('畫面夠高（模擬器的 390 × 844）就不移，跟原本一樣', () => {
-      expect(portraitLift(78, 84, 1.7, area(78, 84), 80)).toBe(0)
+      expect(portraitFit(78, 84, 1.7, area(78, 84), 80)).toEqual({ lift: 0, scale: 1 })
     })
 
     it('手機瀏覽器（390 × 664，上下有工具列）：移幾列，球瓶上面就放得下最大倍率的小窗', () => {
       expect(zoomAt(78, 66, 0)).toBeLessThan(2.5)
-      const lift = portraitLift(78, 66, 1.7, area(78, 66), 61)
+      const lift = portraitLift(78, 66, area(78, 66), 61)
       expect(lift).toBeGreaterThan(0)
       expect(zoomAt(78, 66, lift)).toBeCloseTo(LENS_ZOOM, 9)
       expect(zoomAt(78, 66, lift - 1)).toBeLessThan(LENS_ZOOM) // 只移需要的
@@ -301,7 +320,7 @@ describe('望遠小窗', () => {
     })
 
     it('下面不夠的話移到球底碰到下面的字為止', () => {
-      const lift = portraitLift(78, 66, 1.7, area(78, 66), 58)
+      const lift = portraitLift(78, 66, area(78, 66), 58)
       expect(ballBottom(78, 66, lift)).toBeLessThanOrEqual(58)
       expect(ballBottom(78, 66, lift + 1)).toBeGreaterThan(58)
       expect(zoomAt(78, 66, lift)).toBeGreaterThan(zoomAt(78, 66, 0))
@@ -309,11 +328,34 @@ describe('望遠小窗', () => {
     })
 
     it('左邊有字、小窗被寬度卡住的話，移到小窗不會再變大就停', () => {
-      const lift = portraitLift(78, 66, 1.7, area(78, 66, 40), 61)
+      const lift = portraitLift(78, 66, area(78, 66, 40), 61)
       const best = zoomAt(78, 66, lift, 40)
       expect(best).toBeLessThan(LENS_ZOOM)
       if (lift > 0) expect(zoomAt(78, 66, lift - 1, 40)).toBeLessThan(best)
       for (let k = lift + 1; ballBottom(78, 66, k) <= 61; k++) expect(zoomAt(78, 66, k, 40)).toBeLessThanOrEqual(best + 1e-9)
+    })
+
+    // iPad 9 代直拿、Chrome（810 × 948 CSS 像素，一格 5 × 10）：162 × 94 格，記分表蓋到第 7 列，站位、瞄準的字從第 82 列開始
+    it('平板直拿：球瓶太靠上、球已經碰到下面的字，往下移不了，就把鏡頭拉遠，放得下小窗', () => {
+      const W = 162
+      const H = 94
+      const low = 83
+      expect(zoomAt(W, H, 0), '原本放不下').toBe(0)
+      expect(ballBottom(W, H, 1), '原本往下移一列就碰到下面的字').toBeGreaterThan(low)
+      const fit = portraitFit(W, H, 1.7, area(W, H, 5), low)
+      expect(fit.scale).toBeLessThan(1)
+      expect(fit.scale).toBeGreaterThanOrEqual(0.6)
+      const zoom = zoomAt(W, H, fit.lift, 5, fit.scale)
+      expect(zoom).toBeGreaterThan(2.5)
+      if (fit.lift > 0) expect(ballBottom(W, H, fit.lift, fit.scale)).toBeLessThanOrEqual(low)
+      // 小窗裡的瓶（主畫面的瓶 × 倍率）比少拉遠一點的時候大：拉得剛好放得下的話倍率太小，跟沒有差不多
+      const tighter = fit.scale + 0.05
+      let bestLess = 0
+      for (let k = 0; k <= 12; k++) {
+        if (k > 0 && ballBottom(W, H, k, tighter) > low) break
+        bestLess = Math.max(bestLess, zoomAt(W, H, k, 5, tighter))
+      }
+      expect(zoom * fit.scale).toBeGreaterThan(bestLess * tighter)
     })
   })
 })
