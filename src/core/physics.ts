@@ -1489,18 +1489,28 @@ export function play(start: Approach, oil: number, rng: Rng, standing: readonly 
 export const PLAY_SLICE = 24 // playSteps() 每算幾步停一下（大約零點幾毫秒）
 
 /**
+ * 置瓶機擺好的瓶（standing 以外的不擺）：每支的位置差幾毫米、重量差一點，會用到亂數（見 PinBody）。
+ * playSteps() 沒拿到擺好的瓶（racked）就自己擺；先擺好再傳進去，結果一模一樣（亂數取用的順序不變）。
+ */
+export function rackPins(rng: Rng, standing: readonly number[] = ALL_PINS): PinBody[] {
+  const up = new Set(standing)
+  return SPOTS.map(([x, z], i) => new PinBody(x, z, rng, up.has(i)))
+}
+
+/**
  * 跟 play() 一樣，只是每算 PLAY_SLICE 步就停一下（yield），畫面可以把一球的計算分散到好幾格，不會卡住
  * （見 ui/demo-scene.ts、Game.think()）。停下來的地方不影響結果：跑完跟 play() 一模一樣。
  */
 export function* playSteps(start: Approach, oil: number, rng: Rng, standing: readonly number[] = ALL_PINS,
-  giveUp: GiveUp | null = null, maxTime = 12.0): Generator<void, Recording | null> {
-  const up = new Set(standing)
+  giveUp: GiveUp | null = null, maxTime = 12.0, racked: PinBody[] | null = null): Generator<void, Recording | null> {
   const ball = start.ball.clone()
-  const pins = SPOTS.map(([x, z], i) => new PinBody(x, z, rng, up.has(i)))
+  const pins = racked ?? rackPins(rng, standing)
   const deck = new PinDeck(ball, pins, rng)
   const balls = start.balls.slice()
   const track = start.track.slice()
-  const rack = rackPoses(standing)
+  // 球還在球道上的那一段也畫置瓶機擺好的位置（不是 SPOTS 的正中間），不然球進到球瓶區的那一格，
+  // 站著的瓶會一起跳 1 公分左右（球瓶區的慢動作重播看得出來）
+  const rack = pins.map((pin) => pin.pose())
   const poses: Pose[][] = balls.map(() => rack)
   let t = start.t
   let step = start.step

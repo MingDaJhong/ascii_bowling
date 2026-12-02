@@ -10,7 +10,7 @@ import { REV_SPEED, ballType } from '../src/core/balls'
 import { Z_AIM, searchShot } from '../src/core/demo'
 import { AIM_LIMIT, BOARD_RANGE, Game, RESULT_DELAY } from '../src/core/game'
 import {
-  Ball, KNOCK, KNOCK_MIN, MU_DRY, MU_OIL, OIL_LEN, PIN_CM, PinBody, PinDeck, SIM_DT, Throw, approach, finish, floorDepth, muAt, pinRadius, play,
+  Ball, KNOCK, KNOCK_MIN, MU_DRY, MU_OIL, OIL_LEN, PIN_CM, PinBody, PinDeck, REC_DT, SIM_DT, Throw, approach, finish, floorDepth, muAt, pinRadius, play,
   type Approach, type Pose, type Recording,
 } from '../src/core/physics'
 import { PyRandom, radians } from '../src/core/py'
@@ -426,6 +426,16 @@ describe('遊戲出手：球瓶區分好幾格算', () => {
       expect(s.full.rec).toEqual(b[k].full.rec)
       expect(s.result.knocked).toEqual(b[k].result.knocked)
     })
+  })
+
+  it('撞到瓶之前，站著的瓶一動也不動（球進到球瓶區的那一格也不會跳）', () => {
+    for (const { full } of shoot(false)) {
+      const rec = full.rec
+      // 第 k 格記的是第 (k + 1) × REC_DT 秒；撞到的那一格之前（再留一格，免得浮點數差一點點）
+      const last = Math.floor(rec.tHit! / REC_DT) - 2
+      expect(last).toBeGreaterThan(rec.balls.findIndex((b) => b[2] > LANE_LEN - 0.4)) // 球道那一段跟球瓶區都有算到
+      for (let k = 1; k <= last; k++) expect(rec.poses[k], `第 ${k} 格`).toEqual(rec.poses[0])
+    }
   })
 
   it('算完之前先播的球道部分，畫出來跟整球的開頭一樣', () => {

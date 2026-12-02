@@ -18,7 +18,7 @@
  *     Game                  遊戲流程：處理按鍵、決定現在在哪一步、要畫什麼
  */
 import { BALL_TYPES, REV_SPEED, type BallType, type Hand } from './balls'
-import { ALL_PINS, approach, laneOil, playSteps, rackPoses, type Approach, type Recording, type Throw } from './physics'
+import { ALL_PINS, approach, laneOil, playSteps, rackPins, rackPoses, type Approach, type PinBody, type Recording, type Throw } from './physics'
 import { fmtFixed, pyRound, radians, round2, type Rng } from './py'
 import { BANNER_ROWS, Grid, IDENTITY, putBanner, render, type Frame, type View } from './render'
 import { Replay, aimCamera } from './replay'
@@ -170,9 +170,9 @@ export function resultText(r: ShotResult): { title: string; pins: string[] } {
   return { title, pins }
 }
 
-/** 球瓶區還沒算完時先播的記錄：只有球在球道上的部分，球瓶都還站著。跟整球的記錄開頭一模一樣。 */
-function laneOnly(start: Approach, rack: readonly number[]): Recording {
-  const poses = rackPoses(rack)
+/** 球瓶區還沒算完時先播的記錄：只有球在球道上的部分，球瓶都還站在置瓶機擺好的地方。跟整球的記錄開頭一模一樣。 */
+function laneOnly(start: Approach, pins: readonly PinBody[]): Recording {
+  const poses = pins.map((pin) => pin.pose())
   return {
     balls: start.balls, poses: start.balls.map(() => poses), track: start.track,
     tHit: null, down: [], tDown: null, tEnd: start.t, gutter: false, knocks: [],
@@ -266,9 +266,11 @@ export class Game {
     const start = approach(throw_.ball(boardX(this.board), radians(this.aim)), oil)
     this.power = power
     this.throw = throw_
-    this.replay = new Replay(laneOnly(start, this.rack), bt) // 先播球在球道上的部分，球瓶區算完再換成整球
+    // 置瓶機先擺好瓶（用到亂數，順序跟 playSteps() 自己擺一樣），先播的球道部分才畫得出擺好的位置
+    const pins = rackPins(this.rng, this.rack)
+    this.replay = new Replay(laneOnly(start, pins), bt) // 先播球在球道上的部分，球瓶區算完再換成整球
     this.result = null
-    this.pending = playSteps(start, oil, this.rng, this.rack)
+    this.pending = playSteps(start, oil, this.rng, this.rack, null, undefined, pins)
     this.phase = 'rolling'
     this.t0 = this.clock() // 從這一刻開始播
   }
