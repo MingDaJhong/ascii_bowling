@@ -12,6 +12,7 @@
  *     pnpm carry pins E_PIN=0.6     改 physics.ts 的 DECK 參數試試看（可以好幾個），不用改程式
  *     N=400 pnpm carry pins         每一格多丟幾球（預設 200，越多越準也越慢）
  *     V=7.5 pnpm carry pins         第 1 部分的球速（m/s，預設 6.5）
+ *     SEED=50000 pnpm carry pins    第 1 部分換一批種子（每個種子加這個數）：改了隨機變數（*_JITTER）等於重抽一次，要換一批再量一次才分得出是不是運氣
  *     HAND=L pnpm carry balls       用左手丟（第 2、3 部分）：球道、瓶區都左右對稱，全倒率應該跟右手差在誤差內
  *
  * 1. 瓶區：球直接擺在瓶前、純滾動、固定球速滾進去，掃過「擊中位置 × 進瓶角度」，
@@ -38,7 +39,9 @@ import { BALL_R, LANE_HW, LANE_LEN, PIN_RMAX, PIT_Z, SPOTS, boardX } from '../sr
 
 // ── USBC 的實測（Pin Carry Study, Bowl Expo 2009，"ALL APPROVED PINS" 三張圖，從圖上讀的，誤差約 ±2%）────
 // 橫軸是球離 1 號瓶中線多遠（吋，往 3 號瓶那邊），從 0.5 到 5.5 每 0.25 吋一點。
-// 同一組曲線也出現在 USBC 2018 Bowling Technology Study 的 chart 17。
+// 同一組曲線也出現在 USBC 2018 Bowling Technology Study 的 chart 17。投影片把這三張圖放在「以前的研究」那一段：
+// 1990 年代中期用 Bowl Score、Ebonite Gyro 球做的；球速、轉速、球到瓶前還在不在勾，投影片都沒寫。
+// 這裡的量測是固定球速、純滾動（跟遊戲裡的球一樣），所以有些地方本來就不會一模一樣（見 README 的「全倒率量測」）。
 const INCH = 0.0254
 const OFFSETS = Array.from({ length: 21 }, (_, i) => 0.5 + i * 0.25)
 const USBC_STRIKE: Record<number, number[]> = {
@@ -225,17 +228,18 @@ function rms(a: readonly number[], b: readonly number[]): number {
 async function pins(): Promise<void> {
   const n = Number(process.env.N ?? 200)
   const v = Number(process.env.V ?? 6.5)
+  const seed0 = Number(process.env.SEED ?? 0)
   const t0 = Date.now()
   const tasks: Task[] = []
   ANGLES.forEach((angle, a) => OFFSETS.forEach((off, o) => {
-    tasks.push({ kind: 'pins', offset: off * INCH, angle, v, n, seed: 1000 + a * 100 + o })
+    tasks.push({ kind: 'pins', offset: off * INCH, angle, v, n, seed: seed0 + 1000 + a * 100 + o })
   }))
   const res = await runAll(tasks)
   const at = (a: number, o: number): Tally => res[a * OFFSETS.length + o]
   const strike = ANGLES.map((_, a) => OFFSETS.map((_, o) => pct(at(a, o).strikes, n)))
   const ten = ANGLES.map((_, a) => OFFSETS.map((_, o) => pct(at(a, o).ten, n)))
 
-  console.log(`\n1. 瓶區：擊中位置 × 進瓶角度 → 全倒率 %（球速 ${v} m/s、純滾動，每格 ${n} 球；括號是 USBC 實測）`)
+  console.log(`\n1. 瓶區：擊中位置 × 進瓶角度 → 全倒率 %（球速 ${v} m/s、純滾動，每格 ${n} 球${seed0 ? `、種子加 ${seed0}` : ''}；括號是 USBC 實測）`)
   console.log('   擊中位置：球的路線延長到 1 號瓶那一排時，球心離 1 號瓶中線多遠（往 3 號瓶那邊）\n')
   console.log(`  擊中位置    ${ANGLES.map((a) => pad(`${a}°`, USBC_STRIKE[a] ? 9 : 5)).join('  ')}`)
   OFFSETS.forEach((off, o) => {

@@ -7,7 +7,7 @@ ASCII 保齡球的網頁版：把 `../ASCII_animation`（Python 終端機版）�
 - 套件管理用 **pnpm**（不要用 npm，不要產生 `package-lock.json`）
 - `pnpm dev`／`pnpm test`／`pnpm run build`（含 `tsc --noEmit`）／`pnpm typecheck`
 - `pnpm fixtures`：跑 Python 版重新產生 `tests/fixtures/*.json`（需要 `../ASCII_animation`，或設 `ASCII_ANIMATION_PY`）
-- `pnpm carry [pins|balls|spares|pit|split|hand]`：全倒率量測（瓶區跟 USBC 實測比、各球種多容易全倒、技術球跟職業選手的解掉率比、瓶從球坑彈回來的比例跟 USBC 的置瓶機認證比；`split` 同一排的 split 解不解得掉、`hand` 左右手同一組站位比全倒率，這兩個要指名才跑），改物理前後各跑一次比較；`pnpm carry pins E_PIN=0.6` 可以不改程式試 `DECK` 的別的值，`N=` 改每格球數，`HAND=L` 用左手丟
+- `pnpm carry [pins|balls|spares|pit|split|hand]`：全倒率量測（瓶區跟 USBC 實測比、各球種多容易全倒、技術球跟職業選手的解掉率比、瓶從球坑彈回來的比例跟 USBC 的置瓶機認證比；`split` 同一排的 split 解不解得掉、`hand` 左右手同一組站位比全倒率，這兩個要指名才跑），改物理前後各跑一次比較；`pnpm carry pins E_PIN=0.6` 可以不改程式試 `DECK` 的別的值，`N=` 改每格球數，`HAND=L` 用左手丟，`SEED=` 讓瓶區換一批種子（改了 `*_JITTER` 等於重抽，要兩批都變好才算）
 
 ## 規則
 
