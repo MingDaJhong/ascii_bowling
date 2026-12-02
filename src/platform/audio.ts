@@ -4,7 +4,9 @@
  *   滾球    一段一直在跑的雜訊，球道上是低沉的轟轟聲（低通濾波），溝槽裡是比較空的聲音（帶通濾波）；
  *           音量、音高跟著球速，再用球每轉一圈的頻率稍微起伏（球在轉的感覺）
  *   碰撞    球撞瓶、瓶撞瓶、瓶摔在地板上、撞到兩側的擋板，每一下都是一個短短的聲音：
- *           一小段雜訊（敲擊）加上幾個很快消失的正弦波（瓶身的共鳴），強弱照物理算出來的衝量（core/physics.ts 的 knocks）
+ *           一小段雜訊（敲擊）加上幾個很快消失的正弦波（瓶身的共鳴），強弱照物理算出來的衝量（core/physics.ts 的 knocks）；
+ *           每種碰撞用哪幾層聲音寫在 KNOCKS，照真的錄音校過（scripts/sound.ts，pnpm sound）；
+ *           另外送一份到合成的球館迴響（roomImpulse()），一球全倒才不會在最後一下突然斷掉
  *   大字    STRIKE!、DOUBLE、TURKEY!、SPARE、GUTTER 各一段很短的方波小配樂（像老遊戲機）
  *
  * 什麼時候放哪個聲音由 ui/shot-sound.ts 決定，這裡只負責發出聲音。
@@ -19,13 +21,23 @@ export type KnockKind = 'ball' | 'pin' | 'floor' | 'wall' | 'land' | 'pit' | 'gu
 export type Jingle = 'STRIKE!' | 'DOUBLE' | 'TURKEY!' | 'SPARE' | 'GUTTER'
 export type Surface = 'lane' | 'gutter' | 'none'
 
-const VOLUME = 0.7
-const MAX_VOICES = 24 // 同時最多幾個碰撞聲（一次全倒大約 60 下，擠在一秒多裡）
+export const VOLUME = 0.7 // 所有聲音進壓縮器以前乘上的音量
+// 迴響的音量（見 roomImpulse()）、多久小 60 dB（秒）：照錄音 A（球館裡的近錄）全倒之後的尾巴校的，
+// 碰到 1 號瓶後 0.8～1.1 秒比撞瓶那一下小 16～24 dB（pnpm sound 的「尾巴」）
+export const ROOM = 0.3
+export const ROOM_RT = 1.0
+// 所有碰撞聲共用的 high-shelf：FAR_FREQ Hz 以上小 FAR_GAIN dB。聽的人站在犯規線，離瓶 18 公尺，
+// 聽到的比近錄暗（錄音 B 離瓶 3 公尺，2 kHz 那一個八度就比近錄的 A 小 11 dB）；不用低通，8 kHz 才不會被切光
+export const FAR_FREQ = 2000
+export const FAR_GAIN = -6
+export const MAX_VOICES = 24 // 同時最多幾個碰撞聲（一次全倒大約 60 下，擠在一秒多裡）
 const NOISE_SEC = 2
 
 let ctx: AudioContext | null = null
 let out: GainNode | null = null // 所有聲音都接到這裡（再經過壓縮器，很多下疊在一起才不會破音）
 let noise: AudioBuffer | null = null
+let far: BiquadFilterNode | null = null // 碰撞聲都接到這裡（FAR_FREQ 以上小一點），再分給 out 和迴響
+let room: GainNode | null = null // 迴響的入口，經過迴響再接到 out
 let voices = 0 // 現在還在響的碰撞聲
 
 /** 第一次點擊、按鍵時建立（或恢復）AudioContext。main.ts 呼叫一次。 */
@@ -68,6 +80,56 @@ function setup(c: AudioContext): void {
   noise = c.createBuffer(1, Math.trunc(c.sampleRate * NOISE_SEC), c.sampleRate)
   const d = noise.getChannelData(0)
   for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1
+  // 球館的迴響（只給碰撞聲）
+  const [l, r] = roomImpulse(c.sampleRate, Math.random)
+  const ir = c.createBuffer(2, l.length, c.sampleRate)
+  ir.getChannelData(0).set(l)
+  ir.getChannelData(1).set(r)
+  const conv = c.createConvolver()
+  conv.normalize = false
+  conv.buffer = ir
+  room = c.createGain()
+  room.gain.value = ROOM
+  room.connect(conv).connect(out)
+  far = c.createBiquadFilter()
+  far.type = 'highshelf'
+  far.frequency.value = FAR_FREQ
+  far.gain.value = FAR_GAIN
+  far.connect(out)
+  far.connect(room)
+}
+
+/**
+ * 球館的迴響：合成的脈衝響應，沒有音檔。15 毫秒後開始的雜訊，照 ROOM_RT 指數變小；高頻消失得比較快
+ * （另外一份低通到 2.5 kHz 的雜訊，時間長 1.6 倍）。左右聲道用不一樣的雜訊，聽起來比較寬。每個聲道的總能量是 1，
+ * 所以迴響的總能量是直達聲的 ROOM² 倍。scripts/sound.ts 也用它算。
+ */
+export function roomImpulse(rate: number, rand: () => number): [Float32Array, Float32Array] {
+  const pre = Math.round(0.015 * rate)
+  const len = Math.round(rate * ROOM_RT * 1.6)
+  const a = Math.exp((-2 * Math.PI * 2500) / rate)
+  // 每個樣本乘一次：RT 秒小 60 dB（振幅小 1000 倍）
+  const fall = Math.pow(10, -3 / (ROOM_RT * rate))
+  const fallLow = Math.pow(10, -3 / (ROOM_RT * 1.6 * rate))
+  const make = (): Float32Array => {
+    const ir = new Float32Array(len)
+    let lp = 0
+    let e = 0
+    let g = 0.6
+    let gLow = 1.2
+    for (let i = pre; i < len; i++) {
+      const w = rand() * 2 - 1
+      lp = (1 - a) * w + a * lp
+      ir[i] = g * w + gLow * lp
+      e += ir[i] * ir[i]
+      g *= fall
+      gLow *= fallLow
+    }
+    const k = 1 / Math.sqrt(e)
+    for (let i = 0; i < len; i++) ir[i] *= k
+    return ir
+  }
+  return [make(), make()]
 }
 
 /** 現在能不能出聲 */
@@ -177,7 +239,123 @@ function tone(c: AudioContext, dest: AudioNode, at: number, freq: number, gain: 
   o.stop(at + decay + 0.02)
 }
 
-const jitter = (x: number, r: number): number => x * (1 + (Math.random() * 2 - 1) * r)
+/**
+ * 一層聲音：一小段濾過的雜訊（noise：濾波器的種類，敲擊的聲音），或一個很快消失的正弦波（tone：頻率，共鳴）。
+ * decay 秒內消失；q 照 WebAudio 的 BiquadFilterNode（bandpass 是寬窄，lowpass 是截止那裡凸起幾 dB）；
+ * glide 是音高往下滑多少（1 = 不滑）；spread 是頻率隨機上下多少（0.2 = ±20%）；
+ * pin 是瓶身的共鳴：同一下的幾個 pin 一起隨機高低 PIN_SPREAD（每支瓶的木頭、做法不一樣，泛音跟著基音走）
+ */
+export type Layer =
+  | { noise: 'lowpass' | 'bandpass'; freq: number; q: number; gain: number; decay: number; spread?: number }
+  | { tone: number; gain: number; decay: number; glide?: number; spread?: number; pin?: boolean }
+
+const PIN_SPREAD = 0.25 // 錄音裡十支瓶的共鳴散在 820～1330 Hz
+
+/**
+ * 每種碰撞的聲音：layers 一起放，強弱乘上碰撞的力道；life 是佔用一個聲音多久（算同時幾個聲音用）。
+ *
+ * 照真的全倒錄音校的（scripts/sound.ts，pnpm sound，數字在 README 的「音效」）：
+ *   - 撞瓶那一下的聲音集中在 500～2000 Hz，125 Hz 那一個八度小 15 dB 以上
+ *   - 發出聲音的主要是瓶本身（楓木瓶身的共鳴在 950 Hz 左右，泛音 2.7 倍），球、地板、擋板只是被撞的那一邊：
+ *     瓶倒在地上、撞到擋板也有一點瓶的共鳴，地板、擋板自己是木頭的「叩」（300～600 Hz）
+ *   - 共鳴不能太響：真的全倒是很多支瓶、很多下敲擊混在一起，不會一直是同一個音（「純音感」跟錄音差不多），
+ *     太響、太像單一個正弦波就刺耳。每一層共鳴是兩個差一點點的音：楓木有木紋，兩個方向硬度不一樣，
+ *     同一個彎曲的共鳴會分成兩個很接近的音，像鐘一樣有一點拍頻（沒有量到，照物理推的）
+ *   - 2 kHz 以上再經過共用的 high-shelf（FAR_FREQ、FAR_GAIN）小一點，像站在犯規線聽
+ *   - 瓶倒在地上（一球二十幾下）大多是躺著、互相壓著，共鳴很短，主要是木頭的碰撞聲
+ * 出手後落地、球掉進溝槽、球坑是球的聲音，沒有瓶，比較低沉
+ */
+export const KNOCKS: Record<KnockKind, { life: number; layers: readonly Layer[] }> = {
+  // 瓶撞瓶：木頭的「喀」，加上瓶身的共鳴
+  pin: {
+    life: 0.15,
+    layers: [
+      { noise: 'bandpass', freq: 1250, spread: 0.2, q: 0.9, gain: 1.25, decay: 0.025 },
+      { noise: 'bandpass', freq: 540, spread: 0.2, q: 0.8, gain: 1.1, decay: 0.04 },
+      { tone: 945, pin: true, gain: 0.165, decay: 0.1 },
+      { tone: 951, pin: true, gain: 0.165, decay: 0.1 },
+      { tone: 560, pin: true, gain: 0.083, decay: 0.06 }, // 比較低的共鳴（錄音 B 的峰有 689 Hz）
+      { tone: 2565, pin: true, gain: 0.06, decay: 0.04 },
+    ],
+  },
+  // 球撞瓶：最響的一下，瓶被撞得最用力；球很重，留一點點低頻
+  ball: {
+    life: 0.2,
+    layers: [
+      { noise: 'bandpass', freq: 990, q: 0.7, gain: 1.95, decay: 0.06 },
+      { noise: 'bandpass', freq: 340, q: 1.0, gain: 0.84, decay: 0.05 },
+      { noise: 'bandpass', freq: 2160, spread: 0.15, q: 1.2, gain: 0.49, decay: 0.03 },
+      { tone: 945, pin: true, gain: 0.21, decay: 0.12 },
+      { tone: 952, pin: true, gain: 0.21, decay: 0.12 },
+      { tone: 2520, pin: true, gain: 0.083, decay: 0.05 },
+      { tone: 180, spread: 0.1, gain: 0.07, decay: 0.08, glide: 0.8 },
+    ],
+  },
+  // 瓶摔在球瓶區的地板上：木頭的「叩」和碰撞的雜音，瓶的共鳴很短
+  floor: {
+    life: 0.15,
+    layers: [
+      { noise: 'bandpass', freq: 495, spread: 0.2, q: 1.0, gain: 1.75, decay: 0.05 },
+      { noise: 'bandpass', freq: 1080, spread: 0.25, q: 0.8, gain: 0.84, decay: 0.03 },
+      { noise: 'bandpass', freq: 3150, spread: 0.2, q: 1.0, gain: 0.28, decay: 0.015 },
+      { tone: 430, spread: 0.2, gain: 0.49, decay: 0.05 },
+      { tone: 945, pin: true, gain: 0.06, decay: 0.05 },
+      { tone: 951, pin: true, gain: 0.06, decay: 0.05 },
+      { tone: 200, spread: 0.1, gain: 0.049, decay: 0.05, glide: 0.85 },
+    ],
+  },
+  // 撞到兩側的擋板、溝槽、球坑的邊：比地板低一點的「叩」
+  wall: {
+    life: 0.15,
+    layers: [
+      { noise: 'bandpass', freq: 380, spread: 0.15, q: 1.0, gain: 1.47, decay: 0.07 },
+      { noise: 'bandpass', freq: 990, spread: 0.25, q: 0.8, gain: 0.63, decay: 0.03 },
+      { tone: 305, spread: 0.15, gain: 0.49, decay: 0.08, glide: 0.9 },
+      { tone: 945, pin: true, gain: 0.053, decay: 0.05 },
+      { tone: 951, pin: true, gain: 0.053, decay: 0.05 },
+    ],
+  },
+  // 出手後球落在球道上
+  land: {
+    life: 0.2,
+    layers: [
+      { noise: 'lowpass', freq: 320, q: 0.7, gain: 0.8, decay: 0.12 },
+      { tone: 75, gain: 0.9, decay: 0.16, glide: 0.8 },
+    ],
+  },
+  // 球掉進球坑、撞到後面的軟墊
+  pit: {
+    life: 0.3,
+    layers: [
+      { noise: 'lowpass', freq: 450, q: 0.7, gain: 0.9, decay: 0.2 },
+      { tone: 65, gain: 0.5, decay: 0.2, glide: 0.75 },
+    ],
+  },
+  // 球掉進溝槽：「匡」
+  gutter: {
+    life: 0.15,
+    layers: [
+      { noise: 'bandpass', freq: 520, q: 2.0, gain: 0.9, decay: 0.12 },
+      { tone: 190, spread: 0.05, gain: 0.5, decay: 0.14, glide: 0.9 },
+    ],
+  },
+}
+
+/**
+ * 一下碰撞實際要放的每一層：頻率抽好了（沒有 spread、pin），強弱、慢動作（rate < 1 時聲音放低、拉長）都算進去了。
+ * rand 是 0～1 的亂數：遊戲用 Math.random，scripts/sound.ts 用固定的種子。
+ */
+export function knockLayers(kind: KnockKind, power: number, rate: number, rand: () => number): Layer[] {
+  const slow = Math.pow(Math.min(1, rate), 0.6)
+  const a = Math.min(1, power)
+  const vary = (x: number, r = 0): number => (r === 0 ? x : x * (1 + (rand() * 2 - 1) * r))
+  const pin = vary(1, PIN_SPREAD)
+  return KNOCKS[kind].layers.map((l) =>
+    'noise' in l
+      ? { noise: l.noise, freq: vary(l.freq, l.spread) * slow, q: l.q, gain: l.gain * a, decay: l.decay / slow }
+      : { tone: vary(l.tone, l.spread) * (l.pin ? pin : 1) * slow, gain: l.gain * a, decay: l.decay / slow, glide: l.glide ?? 1 },
+  )
+}
 
 /**
  * 一下碰撞。power 是 0～1 的強弱（ui 從衝量換算），pan 是左右（-1 左、1 右），at 是 AudioContext 的時間（null = 現在）。
@@ -187,59 +365,21 @@ export function knock(kind: KnockKind, power: number, pan = 0, at: number | null
   const c = live()
   if (c === null || voices >= MAX_VOICES || power <= 0.01) return
   const t = Math.max(c.currentTime, at ?? 0)
-  const slow = Math.pow(Math.min(1, rate), 0.6)
-  const burst = (dest: AudioNode, at: number, type: BiquadFilterType, freq: number, q: number, gain: number, decay: number): void =>
-    noiseHit(c, dest, at, type, freq * slow, q, gain, decay / slow)
-  const ring = (dest: AudioNode, at: number, freq: number, gain: number, decay: number, glide = 1): void =>
-    tone(c, dest, at, freq * slow, gain, decay / slow, glide)
-  let dest: AudioNode = out!
+  // 每一下的出口：左右（不支援的瀏覽器用一般的 GainNode），再接到共用的低通
+  let dest: AudioNode
   if (c.createStereoPanner) {
     const p = c.createStereoPanner()
     p.pan.value = Math.max(-1, Math.min(1, pan))
-    p.connect(dest)
     dest = p
-  }
-  const a = Math.min(1, power)
-  let life = 0.15
-  if (kind === 'pin') {
-    // 瓶撞瓶：清脆的「喀」
-    const f = jitter(1150, 0.18)
-    burst(dest, t, 'bandpass', jitter(2600, 0.2), 1.4, 0.9 * a, 0.035)
-    ring(dest, t, f, 0.35 * a, 0.09)
-    ring(dest, t, f * jitter(2.4, 0.05), 0.18 * a, 0.05)
-  } else if (kind === 'ball') {
-    // 球撞瓶：低沉的「碰」再加上瓶的「喀」
-    burst(dest, t, 'lowpass', 1600, 0.8, 1.0 * a, 0.09)
-    ring(dest, t, jitter(160, 0.1), 0.7 * a, 0.14, 0.7)
-    burst(dest, t, 'bandpass', jitter(2300, 0.15), 1.2, 0.7 * a, 0.05)
-    ring(dest, t, jitter(1000, 0.15), 0.3 * a, 0.1)
-    life = 0.2
-  } else if (kind === 'floor') {
-    // 瓶摔在木頭地板上：「叩」
-    burst(dest, t, 'lowpass', jitter(800, 0.2), 1.0, 0.8 * a, 0.06)
-    ring(dest, t, jitter(230, 0.15), 0.45 * a, 0.07, 0.85)
-    ring(dest, t, jitter(1250, 0.15), 0.12 * a, 0.06)
-  } else if (kind === 'wall') {
-    // 撞到兩側的擋板：比較悶的「咚」
-    burst(dest, t, 'lowpass', 450, 1.0, 0.9 * a, 0.12)
-    ring(dest, t, jitter(120, 0.1), 0.5 * a, 0.12, 0.8)
-  } else if (kind === 'land') {
-    // 出手後球落在球道上
-    burst(dest, t, 'lowpass', 320, 0.7, 0.8 * a, 0.12)
-    ring(dest, t, 75, 0.9 * a, 0.16, 0.8)
-    life = 0.2
-  } else if (kind === 'pit') {
-    // 球掉進球坑、撞到後面的軟墊
-    burst(dest, t, 'lowpass', 220, 0.7, 0.9 * a, 0.25)
-    ring(dest, t, 58, 0.9 * a, 0.22, 0.75)
-    life = 0.3
-  } else {
-    // 掉進溝槽：「匡」
-    burst(dest, t, 'bandpass', 520, 2.0, 0.9 * a, 0.12)
-    ring(dest, t, jitter(190, 0.05), 0.5 * a, 0.14, 0.9)
+  } else dest = c.createGain()
+  dest.connect(far!)
+  for (const l of knockLayers(kind, power, rate, Math.random)) {
+    if ('noise' in l) noiseHit(c, dest, t, l.noise, l.freq, l.q, l.gain, l.decay)
+    else tone(c, dest, t, l.tone, l.gain, l.decay, l.glide)
   }
   voices++
-  setTimeout(() => voices--, (t - c.currentTime + life / slow) * 1000 + 30)
+  const slow = Math.pow(Math.min(1, rate), 0.6)
+  setTimeout(() => voices--, (t - c.currentTime + KNOCKS[kind].life / slow) * 1000 + 30)
 }
 
 // ── 大字的小配樂 ──

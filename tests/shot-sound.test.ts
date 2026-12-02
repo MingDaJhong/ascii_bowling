@@ -3,7 +3,7 @@
  * 這裡換成假的出口，記下放了哪些聲音、排在什麼時間。
  */
 import { describe, expect, it } from 'vitest'
-import type { Jingle, KnockKind, SoundOut, Surface } from '../src/platform/audio'
+import { KNOCKS, knockLayers, roomImpulse, type Jingle, type KnockKind, type Layer, type SoundOut, type Surface } from '../src/platform/audio'
 import { DemoShot, searchShot } from '../src/core/demo'
 import { Game } from '../src/core/game'
 import { finish } from '../src/core/physics'
@@ -161,5 +161,65 @@ describe('一球的聲音', () => {
     expect(out.knocks.filter((k) => k.kind === 'land').length).toBe(1)
     expect(out.knocks.length).toBeGreaterThanOrEqual(want.length * 0.9)
     expect(once(out)).toBe(true)
+  })
+})
+
+describe('一下碰撞的聲音（platform/audio.ts 的 knockLayers()）', () => {
+  const tones = (ls: readonly Layer[]): number[] => ls.flatMap((l) => ('tone' in l ? [l.tone] : []))
+  const gain = (ls: readonly Layer[], keep: (l: Layer) => boolean): number => ls.reduce((s, l) => s + (keep(l) ? l.gain : 0), 0)
+
+  it('有瓶的碰撞：有瓶身的共鳴但不大（真的撞瓶聲不會一直是同一個音），300 Hz 以下只留一點（見 scripts/sound.ts）', () => {
+    for (const kind of ['pin', 'ball', 'floor', 'wall'] as const) {
+      const ls = KNOCKS[kind].layers
+      const ring = gain(ls, (l) => 'tone' in l && l.pin === true)
+      expect(ring).toBeGreaterThan(0)
+      expect(ring / gain(ls, () => true)).toBeLessThan(0.25)
+      const low = gain(ls, (l) => ('tone' in l ? l.tone : l.freq) < 300)
+      expect(low / gain(ls, () => true)).toBeLessThan(0.05)
+    }
+  })
+
+  it('同一下的瓶身共鳴一起隨機高低（泛音跟著基音走、拍頻不變），每一下不一樣', () => {
+    const want = tones(KNOCKS.pin.layers)
+    const seen = new Set<number>()
+    let r = 0.05
+    const rand = (): number => (r = (r * 7.31 + 0.137) % 1)
+    for (let i = 0; i < 20; i++) {
+      const t = tones(knockLayers('pin', 1, 1, rand))
+      t.forEach((f, j) => expect(f / t[0]).toBeCloseTo(want[j] / want[0], 9))
+      expect(t[0]).toBeGreaterThanOrEqual(want[0] * 0.75 - 1e-9)
+      expect(t[0]).toBeLessThanOrEqual(want[0] * 1.25 + 1e-9)
+      seen.add(Math.round(t[0]))
+    }
+    expect(seen.size).toBeGreaterThan(10)
+  })
+
+  it('強弱乘上力道（最多 1）；慢動作的聲音放低、拉長', () => {
+    const half = () => 0.5 // 不隨機：頻率就是表上的
+    const a = knockLayers('floor', 0.5, 1, half)
+    const b = knockLayers('floor', 2, 1, half)
+    const slow = knockLayers('floor', 1, 0.3, half)
+    KNOCKS.floor.layers.forEach((l, i) => {
+      expect(a[i].gain).toBeCloseTo(l.gain * 0.5, 12)
+      expect(b[i].gain).toBeCloseTo(l.gain, 12)
+      expect(slow[i].decay).toBeCloseTo(l.decay / Math.pow(0.3, 0.6), 12)
+    })
+    expect(tones(slow)[0]).toBeCloseTo(tones(b)[0] * Math.pow(0.3, 0.6), 9)
+  })
+
+  it('迴響的脈衝響應：每個聲道的總能量是 1，越後面越小，左右不一樣', () => {
+    let r = 0.3
+    const rand = (): number => (r = (r * 9.17 + 0.071) % 1)
+    const [left, right] = roomImpulse(48000, rand)
+    const energy = (x: Float32Array, a: number, b: number): number => {
+      let e = 0
+      for (let i = Math.round(a * 48000); i < Math.round(b * 48000); i++) e += x[i] * x[i]
+      return e
+    }
+    expect(energy(left, 0, left.length / 48000)).toBeCloseTo(1, 6)
+    expect(energy(right, 0, right.length / 48000)).toBeCloseTo(1, 6)
+    expect(energy(left, 0, 0.01)).toBe(0) // 15 毫秒後才開始
+    expect(energy(left, 0.5, 0.6)).toBeLessThan(energy(left, 0.02, 0.12) / 100) // RT60 1 秒：0.5 秒後小 30 dB 左右
+    expect(left[1000]).not.toBe(right[1000])
   })
 })

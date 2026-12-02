@@ -6,6 +6,7 @@ ASCII 保齡球的網頁版：把 `../ASCII_animation`（Python 終端機版）�
 
 - 套件管理用 **pnpm**（不要用 npm，不要產生 `package-lock.json`）
 - `pnpm dev`／`pnpm test`／`pnpm run build`（含 `tsc --noEmit`）／`pnpm typecheck`
+- `pnpm sound`：撞瓶的聲音跟真的錄音比（照遊戲播幾球全倒、離線算出碰撞聲和迴響，量八度頻譜、大小聲、純音感、尾巴、2～5 kHz、進壓縮器以前的峰值；`N=` 改球數，`WAV=檔名` 寫出第一球的聲音），改碰撞聲前後各跑一次
 - `pnpm fixtures`：跑 Python 版重新產生 `tests/fixtures/*.json`（需要 `../ASCII_animation`，或設 `ASCII_ANIMATION_PY`）
 - `pnpm carry [pins|balls|spares|pit|split|hand|bowlscore|backend|motion]`：全倒率量測（瓶區跟 USBC 實測比、各球種多容易全倒、技術球跟職業選手的解掉率比、瓶從球坑彈回來的比例跟 USBC 的置瓶機認證比；`split` 同一排的 split 解不解得掉、`hand` 左右手同一組站位比全倒率、`bowlscore` 瓶區跟 USBC 的 Bowlscore（另一份實測，條件寫得最清楚）比、`backend` 瓶撞到地板／擋板／溝槽的比例、`motion` 球路（球速、轉速、進瓶角度、轉折點）跟實測比，這五個要指名才跑），改物理前後各跑一次比較；`pnpm carry pins E_PIN=0.6` 可以不改程式試 `DECK` 的別的值，`N=` 改每格球數，`HAND=L` 用左手丟，`SEED=` 讓瓶區換一批種子（改了 `*_JITTER` 等於重抽，要兩批都變好才算）
 
@@ -33,7 +34,7 @@ ASCII 保齡球的網頁版：把 `../ASCII_animation`（Python 終端機版）�
 - 每一格的迴圈（`main.ts` → `scene.frame()` → `core` → `stage.draw()`）不要用框架、不要每格建立大量物件；HTML 文字層用 `setText()`，內容有變才改
 - 畫一格用 `stage.draw(grid)`，不要直接呼叫 `screen.draw()`：能用 WebGL2 的話整個畫面是 `platform/webgl.ts` 用 shader 畫的（上色、光暈、CRT 都在裡面），`screen.draw()`（Canvas 2D，每格一次 `drawImage`，手機上很慢）只是沒有 WebGL2 時的備用。改畫法時兩邊要畫得一樣
 - 畫面和聲音的設定（彩色／灰階／單色、光暈、CRT、音效）在 `platform/settings.ts`，所有畫面共用；C、G、V、M 由 `main.ts` 處理，scene 的 `key()` 不要用掉這四個鍵。整個網頁共用一個 WebGL context（`getWebGL()`），不要每個畫面各開一個
-- 音效用 WebAudio 現場合成（`platform/audio.ts`，不加音檔）；一球什麼時候放哪個聲音由 `ui/shot-sound.ts` 照播放的時間決定，測試在 `tests/shot-sound.test.ts`（換成假的 `SoundOut`）。新的聲音加在 `audio.ts`，scene 離開時要呼叫 `ShotSound.stop()`，不然滾球聲會一直響
+- 音效用 WebAudio 現場合成（`platform/audio.ts`，不加音檔：試過放錄音，很刺耳，見開發記錄的「音效」）；一球什麼時候放哪個聲音由 `ui/shot-sound.ts` 照播放的時間決定，測試在 `tests/shot-sound.test.ts`（換成假的 `SoundOut`）。新的聲音加在 `audio.ts`；碰撞放什麼在 `KNOCKS`（`knockLayers()` 把它換成實際要放的幾層聲音，碰撞聲共用的 high-shelf 是 `FAR_FREQ`、`FAR_GAIN`，迴響是 `roomImpulse()`，`scripts/sound.ts` 也用它們），改之前、之後各跑一次 `pnpm sound` 跟錄音比：頻譜、大小聲之外，「純音感」（同一個音一直響就刺耳）、2～5 kHz 不要比錄音多；scene 離開時要呼叫 `ShotSound.stop()`，不然滾球聲會一直響
 - 一球的物理要算十幾到幾十毫秒（自動示範找一球全倒常要上百毫秒）：畫面還在動的時候要算的，用 `playSteps()`／`searchShot()` 分段，每格只算幾毫秒（見 `demo-scene.ts` 的 `think()`）；遊戲出手也一樣：球道上的部分先算完就開始播，球瓶區由 `game-scene.ts` 每格呼叫 `Game.think()` 分段算，算完之前 `Game.result` 是 `null`，要用結果的地方（例如 `TenPin.settle()`）要等它算完
 - 新的操作要同時想鍵盤和觸控：觸控按鈕用 `bindButton()`（碰到就觸發），出手時間用事件的 `timeStamp`（`eventTime()`）
 - 觸控的遊戲畫面是「拖曳調整、點一下確定」（`bindDrag()`），畫面上只留「返回」、「換球」兩個按鈕（看結果時左下角換成「重播」；直拿時右上角多一個打開全部資訊的「⋮⋮⋮」），不常用的功能放進右上角「選單」的彈窗；不要再加常駐的按鈕把畫面擠小。選單照用途分段（`game-scene.ts` 的 `buildPopup()`），新功能加進對的那一段，不要排在最後面；選單會捲動，裡面的按鈕用 `bindTap()`（放開才觸發），不用 `bindButton()`
