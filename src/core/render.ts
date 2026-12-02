@@ -783,8 +783,8 @@ export class Frame {
   sx: Float64Array
   rows: [number, number][] // 每一列視線的 (y, z) 分量（沒正規化）
   edges: [number, number][] // 每一列的上下邊緣
-  rays: Float64Array // 每一格正規化的視線 (x, y, z)
-  dlen: Float64Array // 正規化前的長度
+  private rayCache: Float64Array | null = null
+  private lenCache: Float64Array | null = null
 
   /**
    * fitAspect：寬/高（字元數）比這個小時改成以寬度決定視角；0 = 跟 Python 版一樣固定垂直視角。
@@ -804,20 +804,41 @@ export class Frame {
     for (let j = 0; j < H; j++) this.rows.push(this.rowDir(j + 0.5))
     this.edges = []
     for (let j = 0; j <= H; j++) this.edges.push(this.rowDir(j))
-    this.rays = new Float64Array(W * H * 3)
-    this.dlen = new Float64Array(W * H)
+  }
+
+  /**
+   * 每一格正規化的視線 (x, y, z)。第一次用到（畫這個畫面）才算：W × H 格，平板的畫面要一兩毫秒；
+   * 只拿來投影、量位置的 Frame（例如 lens.ts 的 portraitFit() 每試一組建一個）用不到，不用算。
+   */
+  get rays(): Float64Array {
+    if (this.rayCache === null) this.castRays()
+    return this.rayCache!
+  }
+
+  /** 每一格的視線正規化前的長度（跟 rays 一起算） */
+  get dlen(): Float64Array {
+    if (this.lenCache === null) this.castRays()
+    return this.lenCache!
+  }
+
+  private castRays(): void {
+    const { W, H } = this
+    const rays = new Float64Array(W * H * 3)
+    const dlen = new Float64Array(W * H)
     let k = 0
     for (const [a, b] of this.rows) {
       for (let i = 0; i < W; i++) {
         const s = this.sx[i]
         const n = Math.sqrt(s * s + a * a + b * b)
-        this.rays[3 * k] = s / n
-        this.rays[3 * k + 1] = a / n
-        this.rays[3 * k + 2] = b / n
-        this.dlen[k] = n
+        rays[3 * k] = s / n
+        rays[3 * k + 1] = a / n
+        rays[3 * k + 2] = b / n
+        dlen[k] = n
         k++
       }
     }
+    this.rayCache = rays
+    this.lenCache = dlen
   }
 
   rowDir(y: number): [number, number] {
