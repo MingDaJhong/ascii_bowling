@@ -15,8 +15,8 @@ import { WAVE_TINT, type Navigate, type Scene } from './scene'
 import { Stage, h } from './stage'
 
 
-/** 職業選手的解掉率、自己的記錄 */
-function stats(set: SpareSet): string {
+/** 職業選手的解掉率、自己的記錄（遊戲裡的選單也用） */
+export function spareStats(set: SpareSet): string {
   const r = spareRecord(set.id)
   const parts: string[] = []
   if (set.real !== null) parts.push(`職業選手 ${set.real}%`)
@@ -40,7 +40,7 @@ export class SpareScene implements Scene {
         h('span', { class: 'spare-text' },
           h('span', { class: 'spare-name' }, s.id, ...(s.nick ? [h('span', { class: 'spare-nick' }, s.nick)] : [])),
           h('span', { class: 'spare-note' }, s.note),
-          h('span', { class: 'spare-stats' }, stats(s)))))
+          h('span', { class: 'spare-stats' }, spareStats(s)))))
     this.links.forEach((a, i) => a.addEventListener('pointerenter', (e) => {
       if (e.pointerType === 'mouse') this.select(i, false)
     }))

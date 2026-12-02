@@ -14,18 +14,20 @@
  * 觸控（手機、平板）的操作：
  *   站位、方向  左右拖曳畫面調整，點一下確定
  *   力道        點一下出手；滾球中點一下跳過；看結果時點一下丟下一球
- *   按鈕        左下「返回」回上一步（看結果時換成「重播」）、右下「換球」（寫著現在的球種）、直拿時右上角「⋮⋮⋮」打開全部資訊；畫面設定（彩色／灰階／單色、光暈、CRT 濾鏡）、音效、慣用手、望遠小窗、全螢幕、
- *               重新開始、回主選單這些不常用的收在右上角的「選單」裡
+ *   按鈕        左下「返回」回上一步（看結果時換成「重播」）、右下「換球」（寫著現在的球種）、直拿時右上角「⋮⋮⋮」打開全部資訊；
+ *               其他的收在右上角的「選單」裡，照用途分段（buildPopup()）：這一局（技術球換球瓶陣、提示；一般比賽重新開始）、
+ *               瞄準（望遠小窗、慣用手）、畫面和聲音、回主選單
  * 鍵盤的操作不變（core/game.ts 的 HELP）。拖曳、點擊、按鈕最後都轉成同樣的按鍵名稱交給 Game.handle()，遊戲本體不用改。
  * 這幾個鍵不交給 Game：
  *   Esc      打開、關掉「選單」（Game 裡 Esc 跟 Backspace 一樣是回上一步，網頁版回上一步只用 Backspace）；
- *            選單裡 ↑↓ 選擇、Enter 確定、Q 回主選單
+ *            選單裡方向鍵照畫面上的位置移動（moveSel()）、Enter 確定、Q 回主選單
+ *   [ ]      技術球：換上一個、下一個球瓶陣（選單開著也可以）
  *   Z        望遠小窗開關
  *   R        看結果時：球瓶區的慢動作重播（core/slowmo.ts）；重播中空白鍵、Enter、Esc、Backspace、點畫面都是結束重播
  *   C、G、V、M  畫面、聲音設定是所有畫面共用的（platform/settings.ts，main.ts 處理），Game.tone 每一格照設定改
  *
  * 三種玩法共用這個畫面：自由練習（每一球都擺滿、不計分）、一般比賽（十格制計分，多一張記分表）、
- * 技術球（每一球都擺同一組瓶，見 core/spares.ts；記錄存在 platform/records.ts，選單多一項「換球瓶陣」）。
+ * 技術球（每一球都擺同一組瓶，見 core/spares.ts；記錄存在 platform/records.ts，選單最上面可以直接換球瓶陣）。
  *
  * 瞄準時的輔助：球道的箭頭上疊一個 ^（render.ts 的 putArrows()），左上角寫瞄準線經過第幾支箭頭（core/aim.ts）；
  * 擺的瓶不到十支（一般比賽的第二球、技術球）時再畫一張瓶的小圖，手機上遠方的瓶只有一個字大，看不出剩哪幾支。
@@ -44,9 +46,9 @@ import { PyRandom } from '../core/py'
 import { liftFrame, pinInset, portraitFit, type Inset, type LensArea, type PortraitFit } from '../core/lens'
 import { FIT_ASPECT, Frame, MAT, putAimMark, putArrows, putBanner, putInset, render, type Grid } from '../core/render'
 import { SLOW, SlowMo, canSlowMo } from '../core/slowmo'
-import { BONUS, SpareChallenge, bestShot, cleared, findSplit, type SpareSet } from '../core/spares'
+import { BONUS, LEVEL_NAME, SPARES, SpareChallenge, bestShot, cleared, findSplit, type SpareSet } from '../core/spares'
 import { speaker, type Jingle } from '../platform/audio'
-import { bindButton, bindDrag, inputMode, onInputMode } from '../platform/input'
+import { bindButton, bindDrag, bindTap, inputMode, onInputMode } from '../platform/input'
 import { HAND_NAME, player, toggleDetails, toggleHand, toggleLens } from '../platform/player'
 import { addSpareTry, setLastSpare, spareRecord } from '../platform/records'
 import { display } from '../platform/settings'
@@ -54,6 +56,7 @@ import { DisplayButtons } from './display-buttons'
 import { pinArt } from './pin-art'
 import { BALL_COLORS, BOWLING_FIT, BOWLING_GLYPHS, BOWLING_SCREEN, PORTRAIT_FIT, isPortrait, type Navigate, type Scene } from './scene'
 import { ShotSound } from './shot-sound'
+import { spareStats } from './spare-scene'
 import { Stage, h, setText, setVisible } from './stage'
 
 /** 觸控版的說明（鍵盤版的在 core/game.ts 的 HELP） */
@@ -66,7 +69,7 @@ const TOUCH_HELP: Record<Phase, string> = {
 }
 
 /** 這個畫面會用到的按鍵（C、G、V、M 畫面和聲音的設定在 main.ts）；up、down 是選單裡選項目用的 */
-const KEYS = ['left', 'right', 'up', 'down', 'space', 'enter', 'esc', 'backspace', 'tab', 'q', 'z', 'r', 'i', 'h']
+const KEYS = ['left', 'right', 'up', 'down', 'space', 'enter', 'esc', 'backspace', 'tab', 'q', 'z', 'r', 'i', 'h', '[', ']']
 
 type Layout = 'overlay' | 'portrait'
 
@@ -138,6 +141,13 @@ function drawTurkey(pre: HTMLElement, n: number): void {
   })
 }
 
+/** 選單裡的一個項目和它做的事（照畫面上的順序），用鍵盤選；spare 是技術球的球瓶陣小圖 */
+interface PopupItem {
+  el: HTMLElement
+  act: () => void
+  spare?: SpareSet
+}
+
 /** 記分表的一格（HTML） */
 interface SheetCell {
   el: HTMLElement
@@ -162,7 +172,7 @@ export class GameScene implements Scene {
   private toastUntil = 0 // 換球的提示框顯示到什麼時候（秒）
   private hintUntil = 0 // 技術球的提示框（hint()）顯示到什麼時候（秒）
   private popupOpen = false
-  private popupItems: { el: HTMLElement; act: () => void }[] = [] // 選單裡的項目（照畫面上的順序），用鍵盤選
+  private popupItems: PopupItem[] = [] // 選單裡的項目（照畫面上的順序），用鍵盤選
   private popupSel = 0 // 用鍵盤選到第幾個
   private restartArmed = false // 「重新開始這一局」按過一次了（要按兩次，免得不小心整局就沒了）
   private stage: Stage
@@ -175,7 +185,7 @@ export class GameScene implements Scene {
   private meterDirty = true
   private ro: ResizeObserver
   private offMode: () => void
-  private display = new DisplayButtons()
+  private display = new DisplayButtons('btn', true)
   private rackShown: string | null = null // 瓶的小圖現在畫的是哪幾支（null = 沒顯示）
   private sound = new ShotSound(speaker)
   private lensArea: { fr: Frame; area: LensArea } | null = null // 望遠小窗可以放的範圍（null = 要重量）
@@ -224,10 +234,17 @@ export class GameScene implements Scene {
     lensItem: h('button', { class: 'btn' }, h('span'), h('span', { class: 'key key-only' }, 'Z')),
     fullItem: h('button', { class: 'btn' }),
     restartItem: h('button', { class: 'btn' }),
-    hintItem: h('button', { class: 'btn' }, '提示：最好的打法', h('span', { class: 'key key-only' }, 'H')),
-    spareItem: h('button', { class: 'btn' }, '換球瓶陣'),
+    hintItem: h('button', { class: 'btn' }, '提示', h('span', { class: 'key key-only' }, 'H')),
+    prevItem: h('button', { class: 'btn' }, '‹ 上一個', h('span', { class: 'key key-only' }, '[')),
+    nextItem: h('button', { class: 'btn' }, '下一個 ›', h('span', { class: 'key key-only' }, ']')),
     homeItem: h('button', { class: 'btn' }, '回主選單', h('span', { class: 'key key-only' }, 'Q')),
-    closeItem: h('button', { class: 'btn' }, '回到遊戲'),
+    closeItem: h('button', { class: 'btn' }, '回到遊戲', h('span', { class: 'key key-only' }, 'Esc')),
+    // 技術球：選單最上面寫現在練的（用鍵盤、滑鼠選到別的小圖時，改寫那一個）
+    pickLabel: h('div', { class: 'pick-label' }),
+    pickPins: h('pre', { class: 'pick-pins', 'aria-hidden': 'true' }),
+    pickName: h('div', { class: 'pick-name' }),
+    pickNote: h('div', { class: 'pick-note' }),
+    pickStats: h('div', { class: 'pick-stats' }),
   }
 
   constructor(private nav: Navigate, mode: 'free' | 'match' | 'spare' = 'free', set: SpareSet | null = null) {
@@ -246,23 +263,12 @@ export class GameScene implements Scene {
     e.meter.append(h('div', { class: 'meter-title' }, '力道'), e.meterBody, e.meterPct, e.meterSpeed, e.meterLast)
     e.result.append(e.resultTitle, e.resultPins, e.resultTurkey, e.resultExtra)
     e.toast.append(e.toastHead, e.toastName, h('div', { class: 'toast-list' }, ...this.toastItems), e.toastNote)
-    const d = this.display
-    const panel = h('div', { class: 'popup-panel', role: 'dialog', 'aria-label': '選單' },
-      h('div', { class: 'popup-title' }, '選單'), d.look, h('div', { class: 'popup-row' }, d.glow, ...(d.crt ? [d.crt] : [])),
-      h('div', { class: 'popup-row' }, d.sound, e.handItem))
     const full = (): void => {
       if (document.fullscreenElement) void document.exitFullscreen()
       else void document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {})
       this.closePopup()
     }
-    const items = [...d.items, { el: e.handItem, act: () => this.switchHand() }, { el: e.lensItem, act: () => this.switchLens() }]
-    if (document.fullscreenEnabled) items.push({ el: e.fullItem, act: full }) // iPhone 的 Safari 不能全螢幕（要「加入主畫面」）
-    if (this.match) items.push({ el: e.restartItem, act: () => this.restart() })
-    if (this.spare) items.push({ el: e.hintItem, act: () => this.hint() }, { el: e.spareItem, act: () => this.nav('#/spare') })
-    items.push({ el: e.homeItem, act: () => this.nav('#/') }, { el: e.closeItem, act: () => this.closePopup() })
-    this.popupItems = items
-    panel.append(...items.slice(d.items.length + 1).map((it) => it.el), h('div', { class: 'popup-hint key-only' }, '↑↓ 選擇　Enter 確定　Esc 關掉'))
-    e.popup.append(panel)
+    this.buildPopup(full)
     e.info.append(e.steps, e.ball, e.aim, e.target, e.rack, e.shot)
     e.statusBox.append(e.status, e.infoBtn, e.menuBtn)
     e.ballBtn.append(e.ballName)
@@ -289,17 +295,9 @@ export class GameScene implements Scene {
     bindButton(e.ballBtn, press('tab'))
     bindButton(e.replayBtn, (when) => this.startSlow(when))
     bindButton(e.menuBtn, (when) => this.openPopup(when))
-    bindButton(e.handItem, () => this.switchHand())
-    bindButton(e.lensItem, () => this.switchLens())
     bindButton(e.infoBtn, () => this.switchDetails())
-    // 全螢幕要等手指放開（click）才能要求，瀏覽器規定的；所以不用 bindButton
-    e.fullItem.tabIndex = -1
-    e.fullItem.addEventListener('click', full)
-    bindButton(e.restartItem, () => this.restart())
-    bindButton(e.hintItem, () => this.hint())
-    bindButton(e.spareItem, () => this.nav('#/spare'))
-    bindButton(e.homeItem, () => this.nav('#/'))
-    bindButton(e.closeItem, () => this.closePopup())
+    // 選單裡的按鈕放開才觸發（選單比畫面長時要捲，捲的時候不能誤按）；全螢幕本來就要等放開才能要求，瀏覽器規定的
+    for (const it of this.popupItems) if (!it.spare && !this.display.items.some((d) => d.el === it.el)) bindTap(it.el, it.act)
     e.popup.addEventListener('pointerdown', (ev) => {
       if (ev.target === e.popup) this.closePopup() // 點彈窗外面也是關掉
     })
@@ -367,10 +365,17 @@ export class GameScene implements Scene {
       if (!repeat && this.layout === 'portrait') this.switchDetails()
       return this.layout === 'portrait'
     }
+    if (name === '[' || name === ']') {
+      if (!repeat && this.spare) this.switchSpare(name === '[' ? -1 : 1)
+      return this.spare !== null
+    }
     if (this.popupOpen) {
       // 選單開著的時候，不要操作到後面的遊戲
-      if (name === 'up' || name === 'left') this.selectItem(this.popupSel - 1)
-      else if (name === 'down' || name === 'right' || name === 'tab') this.selectItem(this.popupSel + 1)
+      if (name === 'up') this.moveSel(0, -1)
+      else if (name === 'down') this.moveSel(0, 1)
+      else if (name === 'left') this.moveSel(-1, 0)
+      else if (name === 'right') this.moveSel(1, 0)
+      else if (name === 'tab') this.selectItem(this.popupSel + 1)
       else if (repeat) return true
       else if (name === 'space' || name === 'enter') this.popupItems[this.popupSel].act()
       else if (name === 'esc' || name === 'backspace') this.closePopup()
@@ -407,19 +412,150 @@ export class GameScene implements Scene {
     if (this.game.phase === 'power') this.press('backspace', when) // 力道表在跑的話先退回「方向」，不然選單開著表還在跑
     this.popupOpen = true
     this.restartArmed = false
-    this.selectItem(0)
     setText(e.handItem, `慣用手：${HAND_NAME[player.hand]}`)
     this.lensText()
     setText(e.fullItem, document.fullscreenElement ? '離開全螢幕' : '全螢幕')
     setText(e.restartItem, '重新開始這一局')
+    // 字都寫好、顯示出來以後才選（要量位置、捲到看得到）。技術球先選好現在練的那一個（方向鍵一按就是隔壁的球瓶陣）；其他選第一個
     e.popup.classList.add('open')
+    const cur = this.popupItems.findIndex((it) => it.spare === this.spare && it.spare !== undefined)
+    this.selectItem(Math.max(0, cur))
+    // 觸控看不到選到哪一個，從最上面（現在練的、上一個／下一個）開始
+    const panel = e.popup.firstElementChild
+    if (panel && inputMode() === 'touch') panel.scrollTop = 0
   }
 
-  /** 用鍵盤選選單裡的第 i 個（頭尾相接）；選到的框起來（只有用鍵盤時看得到） */
+  /** 用鍵盤選選單裡的第 i 個（頭尾相接）；選到的框起來（只有用鍵盤時看得到），選單太長的話捲到看得到 */
   private selectItem(i: number): void {
     const n = this.popupItems.length
     this.popupSel = ((i % n) + n) % n
     this.popupItems.forEach((it, k) => it.el.classList.toggle('sel', k === this.popupSel))
+    const it = this.popupItems[this.popupSel]
+    if (this.spare) this.showPick(it.spare ?? null) // 先改上面的字（高度會變），再捲
+    it.el.scrollIntoView({ block: 'nearest' })
+  }
+
+  /**
+   * 方向鍵：照畫面上的位置，往那個方向找最近的項目（球瓶陣的小圖排成好幾列、設定是兩欄，用「下一個」不好找）。
+   * 距離 = 往那個方向走多遠 + 3 × 旁邊錯開多少（兩個框重疊的部分不算錯開），同一列、同一欄的優先。找不到就不動。
+   */
+  private moveSel(dx: number, dy: number): void {
+    const rect = (el: HTMLElement): DOMRect => el.getBoundingClientRect()
+    const a = rect(this.popupItems[this.popupSel].el)
+    let best = -1
+    let bestD = Infinity
+    this.popupItems.forEach((it, k) => {
+      if (k === this.popupSel) return
+      const b = rect(it.el)
+      if (b.width === 0) return
+      const along = dx !== 0 ? (b.left + b.right - a.left - a.right) / 2 * dx : (b.top + b.bottom - a.top - a.bottom) / 2 * dy
+      if (along <= 1) return
+      const gap = dx !== 0 ? Math.max(0, b.top - a.bottom, a.top - b.bottom) : Math.max(0, b.left - a.right, a.left - b.right)
+      const d = along + 3 * gap
+      if (d < bestD) {
+        bestD = d
+        best = k
+      }
+    })
+    if (best >= 0) this.selectItem(best)
+  }
+
+  /**
+   * 選單彈窗。常用的放上面，照用途分段，每段有標題，一眼找得到：
+   *   這一局    技術球：現在練的球瓶陣、上一個／提示／下一個、全部的球瓶陣（小圖，點一下就換）；一般比賽：重新開始
+   *   瞄準      望遠小窗、慣用手
+   *   畫面和聲音  畫面、光暈、CRT 濾鏡、音效、全螢幕
+   *   最下面    回主選單、回到遊戲
+   * 技術球、橫拿的話分成左右兩欄（左邊球瓶陣、右邊其他的），不用捲。
+   */
+  private buildPopup(full: () => void): void {
+    const e = this.el
+    const d = this.display
+    const items: PopupItem[] = []
+    const add = <T extends HTMLElement>(el: T, act: () => void, spare?: SpareSet): T => {
+      items.push({ el, act, spare })
+      return el
+    }
+    const section = (title: string, ...kids: HTMLElement[]): HTMLElement =>
+      h('section', { class: 'popup-sec' }, h('h2', { class: 'popup-sec-title' }, title), ...kids)
+    const grid = (...kids: HTMLElement[]): HTMLElement => h('div', { class: 'popup-grid' }, ...kids)
+
+    let main: HTMLElement | null = null
+    const sp = this.spare
+    if (sp) {
+      // 全部的球瓶陣照難度分組，小圖點一下就換（用連結的 click：選單比畫面長時可以捲，捲動時才不會誤點）
+      const groups = ([1, 2, 3, 4] as const).map((level) => {
+        const tiles = SPARES.filter((s) => s.level === level).map((s) => {
+          const a = h('a', { class: `pick${s.id === sp.id ? ' cur' : ''}`, href: `#/spare/${s.id}`, 'aria-label': s.nick ? `${s.id}（${s.nick}）` : s.id },
+            pinArt(h('pre', { class: 'pick-art', 'aria-hidden': 'true' }), s.pins), h('span', { class: 'pick-id' }, s.id))
+          a.tabIndex = -1
+          a.addEventListener('click', (ev) => {
+            ev.preventDefault()
+            this.pickSpare(s)
+          })
+          a.addEventListener('pointerenter', (ev) => {
+            if (ev.pointerType === 'mouse') this.showPick(s, true)
+          })
+          a.addEventListener('pointerleave', (ev) => {
+            if (ev.pointerType === 'mouse') this.showPick(this.popupItems[this.popupSel]?.spare ?? null)
+          })
+          return add(a, () => this.pickSpare(s), s)
+        })
+        return h('div', { class: 'pick-group' }, h('div', { class: 'pick-level' }, LEVEL_NAME[level]), h('div', { class: 'pick-tiles' }, ...tiles))
+      })
+      main = section('球瓶陣',
+        h('div', { class: 'pick-now' }, e.pickPins, h('div', { class: 'pick-text' }, e.pickLabel, e.pickName, e.pickNote, e.pickStats)),
+        h('div', { class: 'popup-grid three' },
+          add(e.prevItem, () => this.switchSpare(-1)), add(e.hintItem, () => this.hint()), add(e.nextItem, () => this.switchSpare(1))),
+        ...groups)
+    } else if (this.match) {
+      main = section('這一局', grid(add(e.restartItem, () => this.restart())))
+    }
+    const aim = section('瞄準', grid(add(e.lensItem, () => this.switchLens()), add(e.handItem, () => this.switchHand())))
+    const looks = d.items.map((it) => add(it.el, it.act))
+    // iPhone 的 Safari 不能全螢幕（要「加入主畫面」）
+    if (document.fullscreenEnabled) looks.push(add(e.fullItem, full))
+    const screen = section('畫面和聲音', grid(...looks))
+    const foot = h('div', { class: 'popup-foot' }, add(e.homeItem, () => this.nav('#/')), add(e.closeItem, () => this.closePopup()))
+    const keys = sp ? '方向鍵選擇　Enter 確定　[ ] 換球瓶陣　Esc 關掉' : '方向鍵選擇　Enter 確定　Esc 關掉'
+    // 回主選單、回到遊戲放在右邊那一欄的最下面（技術球橫拿時左邊比較高，右邊有空位；一欄的時候就是整個選單的最下面）
+    const side = h('div', { class: 'popup-side' }, aim, screen, foot, h('div', { class: 'popup-hint key-only' }, keys))
+    const body = h('div', { class: `popup-body${sp ? ' spare' : ''}` }, ...(main ? [main] : []), side)
+    const panel = h('div', { class: `popup-panel${sp ? ' wide' : ''}`, role: 'dialog', 'aria-label': '選單' }, body)
+    this.popupItems = items
+    e.popup.append(panel)
+  }
+
+  /** 技術球的選單上面那一塊：s 是用鍵盤選到、滑鼠指著（mouse = true）的球瓶陣（null 或現在練的 = 寫現在練的） */
+  private showPick(s: SpareSet | null, mouse = false): void {
+    const cur = this.spare
+    if (!cur) return
+    const set = s ?? cur
+    const e = this.el
+    const other = set.id !== cur.id
+    setText(e.pickLabel, !other ? '現在練' : mouse ? '點一下換成這個' : inputMode() === 'keyboard' ? '按 Enter 換成這個' : '換成這個？')
+    e.pickLabel.classList.toggle('other', other)
+    if (e.pickPins.dataset.id !== set.id) {
+      e.pickPins.dataset.id = set.id
+      pinArt(e.pickPins, set.pins)
+    }
+    setText(e.pickName, `${set.id}${set.nick ? `　${set.nick}` : ''}　${LEVEL_NAME[set.level]}`)
+    setText(e.pickNote, set.note)
+    setText(e.pickStats, spareStats(set))
+  }
+
+  /** 換成 s 這個球瓶陣（重新進技術球的畫面，跟從技術球的選單挑一樣）；就是現在練的就只關掉選單 */
+  private pickSpare(s: SpareSet): void {
+    if (this.spare && s.id === this.spare.id) this.closePopup()
+    else this.nav(`#/spare/${s.id}`, true)
+  }
+
+  /** 技術球：換上一個（d = -1）、下一個（d = 1）球瓶陣，照技術球選單的順序，頭尾相接 */
+  private switchSpare(d: number): void {
+    if (!this.spare) return
+    const n = SPARES.length
+    const i = SPARES.findIndex((s) => s.id === this.spare!.id)
+    this.nav(`#/spare/${SPARES[(((i + d) % n) + n) % n].id}`, true)
   }
 
   private closePopup(): void {
@@ -768,7 +904,7 @@ export class GameScene implements Scene {
     if (this.slow) setText(e.help, keyboard ? `慢動作重播（${SLOW} 倍速）　空白鍵、R 結束` : `慢動作重播（${SLOW} 倍速）　點畫面結束`)
     else if (this.match && phase === 'result') setText(e.help, keyboard ? `空白鍵 ${next}${slowKey}　Esc 選單` : `點畫面${next}`)
     else if (phase === 'result') setText(e.help, keyboard ? `空白鍵 再丟一球${slowKey}　Esc 選單` : TOUCH_HELP[phase])
-    else if (this.spare && phase === 'position' && keyboard) setText(e.help, `${HELP[phase]}　H 提示`)
+    else if (this.spare && phase === 'position' && keyboard) setText(e.help, `${HELP[phase]}　H 提示　[ ] 換球瓶陣`)
     else setText(e.help, keyboard ? HELP[phase] : TOUCH_HELP[phase])
 
     // 直式畫面窄，滾球、看結果時力道表會擋住右邊的瓶，所以只在抓力道時顯示（出手的球速左上角有寫）

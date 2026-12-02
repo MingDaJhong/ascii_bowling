@@ -36,7 +36,7 @@ ASCII 保齡球的網頁版：把 `../ASCII_animation`（Python 終端機版）�
 - 音效用 WebAudio 現場合成（`platform/audio.ts`，不加音檔）；一球什麼時候放哪個聲音由 `ui/shot-sound.ts` 照播放的時間決定，測試在 `tests/shot-sound.test.ts`（換成假的 `SoundOut`）。新的聲音加在 `audio.ts`，scene 離開時要呼叫 `ShotSound.stop()`，不然滾球聲會一直響
 - 一球的物理要算十幾到幾十毫秒（自動示範找一球全倒常要上百毫秒）：畫面還在動的時候要算的，用 `playSteps()`／`searchShot()` 分段，每格只算幾毫秒（見 `demo-scene.ts` 的 `think()`）；遊戲出手也一樣：球道上的部分先算完就開始播，球瓶區由 `game-scene.ts` 每格呼叫 `Game.think()` 分段算，算完之前 `Game.result` 是 `null`，要用結果的地方（例如 `TenPin.settle()`）要等它算完
 - 新的操作要同時想鍵盤和觸控：觸控按鈕用 `bindButton()`（碰到就觸發），出手時間用事件的 `timeStamp`（`eventTime()`）
-- 觸控的遊戲畫面是「拖曳調整、點一下確定」（`bindDrag()`），畫面上只留「返回」、「換球」兩個按鈕（看結果時左下角換成「重播」；直拿時右上角多一個打開全部資訊的「⋮⋮⋮」），不常用的功能放進右上角「選單」的彈窗；不要再加常駐的按鈕把畫面擠小
+- 觸控的遊戲畫面是「拖曳調整、點一下確定」（`bindDrag()`），畫面上只留「返回」、「換球」兩個按鈕（看結果時左下角換成「重播」；直拿時右上角多一個打開全部資訊的「⋮⋮⋮」），不常用的功能放進右上角「選單」的彈窗；不要再加常駐的按鈕把畫面擠小。選單照用途分段（`game-scene.ts` 的 `buildPopup()`），新功能加進對的那一段，不要排在最後面；選單會捲動，裡面的按鈕用 `bindTap()`（放開才觸發），不用 `bindButton()`
 - 手機直拿的畫面很擠：平常只留瞄準要看的字（`game-scene.ts` 的 `brief`，見 README 的「手機直拿的版面」），新的資訊預設放進「全部資訊」，不要直接加在畫面上
 - 版面有兩種（`data-layout`：`overlay`／`portrait`），再乘上鍵盤／觸控（`<html data-input>`），改 CSS 時四種組合都要看；手機測試用 `pnpm dev --host`
 

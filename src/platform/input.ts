@@ -106,6 +106,18 @@ export function bindButton(btn: HTMLElement, fire: (when: number) => void, repea
   btn.addEventListener('click', (e) => e.preventDefault())
 }
 
+/**
+ * 會捲動的清單裡的按鈕（遊戲裡的選單）：手指放開才觸發（click），捲動的時候不會誤按；不用抓時機的地方才用。
+ * 按鈕要配 CSS 的 touch-action: pan-y，從按鈕上開始滑也捲得動。
+ */
+export function bindTap(btn: HTMLElement, fire: () => void): void {
+  btn.tabIndex = -1 // 跟 bindButton() 一樣：鍵盤的空白鍵、Enter 不要按到網頁上的按鈕
+  btn.addEventListener('click', (e) => {
+    e.preventDefault()
+    fire()
+  })
+}
+
 const TAP_SLOP = 10 // 手指移動不到這麼多像素就放開，算「點一下」；超過才開始算拖曳（這段也是死區，不會移動）
 const TAP_TIME = 500 // 按住超過這麼久（毫秒）才放開，不算點一下（可能是想拖又反悔，不要當成確定）
 

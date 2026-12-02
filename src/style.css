@@ -450,7 +450,10 @@ body {
   margin-bottom: calc(var(--btn) + var(--gap) * 2);
 }
 
-/* 遊戲裡的選單：不常用的功能（灰階、全螢幕、重新開始、回主選單）收在這裡 */
+/*
+ * 遊戲裡的選單：照用途分段，每段一個小標題（見 game-scene.ts 的 buildPopup()）。
+ * 技術球的話最上面是球瓶陣（現在練的、上一個／下一個、全部的小圖），面板比較寬；橫拿時左右兩欄，直拿時一欄往下捲。
+ */
 .popup {
   z-index: 10;
   display: none;
@@ -464,20 +467,31 @@ body {
   display: grid;
 }
 
+/* 比畫面長的話面板裡面上下捲（從按鈕上開始滑也可以，按鈕是放開才觸發，見 bindTap()） */
 .popup-panel {
   display: flex;
   flex-direction: column;
-  gap: var(--gap);
-  width: min(80vw, 18em);
-  max-height: calc(100% - 2 * var(--gap)); /* 橫拿的手機不夠高：可以捲 */
+  gap: calc(var(--gap) * 1.2);
+  width: min(90vw, 24em);
+  max-height: calc(100% - 2 * var(--gap));
   overflow-y: auto;
-  padding: 1em 1.2em 1.2em;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  padding: 0.9em 1.1em 1em;
   border: 1px solid var(--line);
   background: rgba(0, 0, 0, 0.92);
 }
 
-/* 用鍵盤（↑↓）選到的項目 */
-[data-input="keyboard"] .popup .btn.sel {
+.popup-panel.wide {
+  width: min(94vw, 56em);
+}
+
+.popup .btn {
+  touch-action: pan-y;
+}
+
+/* 用鍵盤（方向鍵）選到的項目 */
+[data-input="keyboard"] .popup .sel {
   outline: 1px solid var(--fg);
   outline-offset: 2px;
   background: rgba(255, 255, 255, 0.12);
@@ -489,16 +503,63 @@ body {
   text-align: center;
 }
 
-/* 光暈、CRT 濾鏡並排，選單才不會太高 */
-.popup-row {
+.popup-body {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--gap) * 1.6);
+}
+
+/* 技術球、橫拿：左邊球瓶陣，右邊瞄準、畫面和聲音 */
+.scene-game[data-layout="overlay"] .popup-body.spare {
   display: grid;
-  grid-auto-columns: minmax(0, 1fr);
-  grid-auto-flow: column;
+  grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr);
+  align-items: start;
+}
+
+.popup-side {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--gap) * 1.6);
+}
+
+.popup-sec {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--gap) * 0.8);
+}
+
+.popup-sec-title {
+  margin: 0;
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid var(--line);
+  color: var(--dim);
+  font-size: 0.85em;
+  font-weight: normal;
+  letter-spacing: 0.1em;
+}
+
+/* 兩個一列（設定、瞄準），按鈕上的字比較短，左右留少一點 */
+.popup-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--gap);
 }
 
-.popup-row .btn {
+.popup-grid.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.popup-grid .btn,
+.popup-foot .btn {
   padding: 0 0.4em;
+}
+
+.popup-foot {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gap);
+  padding-top: var(--gap);
+  border-top: 1px solid var(--line);
 }
 
 /* 按鈕後面的對應按鍵（只有鍵盤會顯示） */
@@ -508,9 +569,174 @@ body {
   font-size: 0.85em;
 }
 
-.popup-title {
+/* 技術球：現在練的（選到別的小圖時寫那一個） */
+.pick-now {
+  display: flex;
+  gap: 1em;
+  align-items: center;
+  padding: 0.5em 0.7em;
+  border: 1px solid var(--line);
+}
+
+.pick-pins {
+  flex: none;
+  margin: 0;
   color: var(--dim);
-  text-align: center;
+  font: inherit;
+  line-height: 1.15;
+}
+
+.pick-pins .up {
+  color: var(--accent);
+}
+
+.pick-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1em;
+  min-width: 0;
+}
+
+.pick-label {
+  color: var(--dim);
+  font-size: 0.8em;
+}
+
+.pick-label.other {
+  color: var(--accent);
+}
+
+/* 高度固定（說明最多兩行、名字一行），選到別的小圖時下面的小圖才不會跟著上下跳（滑鼠移過去就換字，跳了會一直閃） */
+.pick-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pick-note {
+  display: -webkit-box;
+  min-height: calc(2 * 1.35em);
+  overflow: hidden;
+  line-height: 1.35;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.pick-note,
+.pick-stats {
+  color: var(--dim);
+  font-size: 0.85em;
+}
+
+.pick-stats {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pick-stats {
+  color: var(--accent);
+  opacity: 0.85;
+}
+
+/* 全部的球瓶陣：照難度分組的小圖，點一下就換 */
+.pick-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3em;
+}
+
+.pick-level {
+  color: var(--dim);
+  font-size: 0.8em;
+}
+
+.pick-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(5.2em, 1fr));
+  gap: 6px;
+}
+
+/* 橫拿：一列 7 個，每一組都排成一列，不用捲就看得到全部 */
+.scene-game[data-layout="overlay"] .pick-tiles {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.pick {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15em;
+  padding: 0.35em 0.2em 0.25em;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--fg);
+  font-size: 0.85em;
+  text-decoration: none;
+  touch-action: pan-y;
+}
+
+@media (hover: hover) {
+  .pick:hover {
+    border-color: var(--fg);
+  }
+}
+
+.pick-art {
+  margin: 0;
+  color: var(--dim);
+  font: inherit;
+  font-size: 0.72em;
+  line-height: 1.1;
+}
+
+.pick-art .up {
+  color: var(--fg);
+}
+
+.pick-id {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 0.85em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 橫拿的手機（很矮）：說明藏起來（站位時畫面下面也有）、難度寫在每一列的左邊，盡量不用捲 */
+@media (max-height: 500px) {
+  .scene-game[data-layout="overlay"] .pick-note {
+    display: none;
+  }
+
+  .scene-game[data-layout="overlay"] .popup-panel {
+    padding-top: 0.5em;
+    padding-bottom: 0.6em;
+  }
+
+  .scene-game[data-layout="overlay"] .popup-sec {
+    gap: calc(var(--gap) * 0.6);
+  }
+
+  .scene-game[data-layout="overlay"] .pick-now {
+    padding: 0.3em 0.7em;
+  }
+
+  .scene-game[data-layout="overlay"] .pick-group {
+    display: grid;
+    grid-template-columns: 4.4em minmax(0, 1fr);
+    align-items: center;
+    gap: 0.4em;
+  }
+}
+
+/* 現在練的那一個 */
+.pick.cur {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.pick.cur .pick-art .up {
+  color: var(--accent);
 }
 
 [data-input="keyboard"] .touch-only {

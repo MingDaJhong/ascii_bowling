@@ -12,7 +12,8 @@ export interface Scene {
   destroy(): void
 }
 
-export type Navigate = (hash: string) => void
+/** 換到 hash 那個畫面；replace = true 是換掉現在這一頁的瀏覽記錄（技術球換球瓶陣：換了好幾次以後，瀏覽器的「上一頁」才不用一個一個退回去） */
+export type Navigate = (hash: string, replace?: boolean) => void
 
 /** 保齡球畫面的格數：瀏覽器比終端機的 Python 版快很多，可以畫得更細（終端機版最多 240 × 72） */
 export const BOWLING_FIT: FitOptions = { maxCols: 320, maxRows: 100, minCell: 5 }

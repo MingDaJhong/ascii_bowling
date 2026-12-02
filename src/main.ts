@@ -29,8 +29,10 @@ const MAX_FPS = 60 // 120 Hz 以上的螢幕也只畫大約 60 格（夠順，�
 const app = document.getElementById('app')!
 let scene: Scene | null = null
 
-const nav = (hash: string): void => {
-  if (location.hash !== hash) location.hash = hash
+const nav = (hash: string, replace = false): void => {
+  if (location.hash === hash) return
+  if (replace) location.replace(hash)
+  else location.hash = hash
 }
 
 function route(): void {
