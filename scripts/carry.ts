@@ -2,10 +2,13 @@
  * 全倒率量測：瓶區的物理跟真實數據比一比，以及每一種球實際打起來有多容易全倒。
  *
  * 用法（在專案根目錄）：
- *     pnpm carry                    兩部分都跑
+ *     pnpm carry                    第 1～4 部分都跑（第 5、6 部分比較久，要另外跑）
  *     pnpm carry pins               只跑第 1 部分（瓶區）
  *     pnpm carry balls              只跑第 2 部分（各球種）
+ *     pnpm carry spares             只跑第 3 部分（技術球）
  *     pnpm carry pit                只跑第 4 部分（球坑反彈）
+ *     pnpm carry split              只跑第 5 部分（同一排的 split，幾分鐘）
+ *     pnpm carry hand               只跑第 6 部分（左右手比較，幾分鐘）
  *     pnpm carry pins E_PIN=0.6     改 physics.ts 的 DECK 參數試試看（可以好幾個），不用改程式
  *     N=400 pnpm carry pins         每一格多丟幾球（預設 200，越多越準也越慢）
  *     V=7.5 pnpm carry pins         第 1 部分的球速（m/s，預設 6.5）
@@ -17,6 +20,8 @@
  *    看每種球最多能打出幾成全倒、能打出五成以上的組合有多少。
  * 3. 技術球：每個球瓶陣最好的站位＋方向能解掉幾成（spares()）。
  * 4. 球坑反彈：照 USBC 認證置瓶機的反彈測試，打到瓶以後，有多少次球瓶掉進球坑又彈回球瓶區。
+ * 5. 同一排的 split（8-10、7-9、4-6、7-10）：球直接擺在瓶前面找哪裡解得掉，再找打得到那裡的站位＋方向，含出手誤差丟很多球。
+ * 6. 左右手：同一組站位（左手用鏡像的那組）、同樣的種子，各丟很多球比全倒率。
  *
  * 亂數用固定的種子，程式沒改的話每次跑出來的數字都一樣，改了物理才看得出差別。
  * 用 worker_threads 平行跑；每一格各自有種子，所以結果跟分給哪個 worker 無關。
@@ -54,16 +59,24 @@ const MIRROR = HAND === 'left' ? -1 : 1 // 左手：沒有誤差的出手也要�
 // ── 要平行跑的工作 ───────────────────────────────────────────────
 type Task =
   | { kind: 'pins'; offset: number; angle: number; v: number; n: number; seed: number }
-  | { kind: 'ball'; key: string; power: number; board: number; aim: number; n: number; seed: number }
+  | { kind: 'ball'; key: string; power: number; board: number; aim: number; n: number; seed: number; hand?: Hand }
   | { kind: 'spare'; pins: number[]; key: string; power: number; board: number; aim: number; n: number; seed: number }
-  | { kind: 'pit'; pins: number[]; target: number; offset: number; angle: number; v: number; n: number; seed: number }
+  | { kind: 'place'; pins: number[]; target: number; offset: number; angle: number; v: number; n: number; seed: number }
 
 interface Tally {
   strikes: number // 全倒（技術球：解掉）幾次
   ten: number // 只剩 10 號瓶
   pins: number // 總共打倒幾支
-  leaves: [string, number][] // 剩下哪些瓶（"5"、"7-10"……）出現幾次
+  leaves: [string, number][] // 剩下哪些瓶（"5"、"7-10"……）出現幾次；place 是各種事件的次數（見 runTask()）
 }
+
+/** leaves 裡某一項的次數 */
+const leaf = (t: Tally, k: string): number => t.leaves.find(([name]) => name === k)?.[1] ?? 0
+
+// 瓶從球坑彈回球瓶區（USBC 的定義：被球打到、進了球坑，又彈回球瓶區上面）：整支進了坑的上方以後，
+// 瓶身又伸回球瓶區後緣前面這麼多（而且重心在地板以上）。最後一排的瓶離坑邊最近的地方是 1.6 公分，
+// 伸回來這麼多才碰得到站著的瓶；只擦過坑邊的不算
+const BACK_MIN = 0.02
 
 /** 球擺在 1 號瓶前面，從右往左滾進 1、3 號瓶之間的口袋（右手曲球的方向），已經是純滾動。 */
 function rollIn(offset: number, angle: number, v: number): Approach {
@@ -106,25 +119,37 @@ function runTask(task: Task): Tally {
   for (let i = 0; i < task.n; i++) {
     if (task.kind === 'pins') {
       count(t, play(rollIn(task.offset, task.angle, task.v), OIL_LEN, rng)!.down)
-    } else if (task.kind === 'pit') {
-      // 掉進球坑：瓶的中心超過球瓶區後緣一支瓶的半徑；彈回來：之後中心又回到球瓶區上面，而且在地板以上
+    } else if (task.kind === 'place') {
+      // 球直接擺在瓶前面（第 4、5 部分）。記在 map 裡：hit 打到瓶、fell 有瓶整支進了球坑的上方、
+      // back 有瓶彈回球瓶區（BACK_MIN）、center 彈回來而且重心也回到球瓶區上面（以前的算法：瓶橫著飛回來、
+      // 瓶頭伸回來撞倒站著的瓶會漏掉，7-10 就是這樣解的）、made 擺的瓶全倒、madeBack 全倒而且有瓶彈回來
       const went = new Array<boolean>(10).fill(false)
       let back = false
+      let center = false
       let hit = false
       const watch: GiveUp = (_t, _tHit, ps) => {
         ps.forEach((p, k) => {
           if (p.gone) return
-          if (p.cz > PIT_Z + PIN_RMAX) went[k] = true
-          else if (went[k] && p.cz < PIT_Z && p.cy > 0) back = true
+          const near = p.nearZ()
+          if (near > PIT_Z) went[k] = true
+          else if (went[k] && p.cy > 0 && near < PIT_Z - BACK_MIN) {
+            back = true
+            if (p.cz < PIT_Z) center = true
+          }
         })
         if (ps[task.target].moving) hit = true
         return false
       }
-      play(aimAt(task.target, task.offset, task.angle, task.v), OIL_LEN, rng, task.pins, watch)
+      const down = play(aimAt(task.target, task.offset, task.angle, task.v), OIL_LEN, rng, task.pins, watch)!.down
       if (hit) {
-        t.ten++ // 打到瓶
-        if (went.some((w) => w)) t.pins++ // 有瓶掉進球坑
-        if (back) t.strikes++ // 有瓶彈回來
+        const made = task.pins.every((p) => down[p])
+        const add = (k: string): void => void t.map.set(k, (t.map.get(k) ?? 0) + 1)
+        add('hit')
+        if (went.some((w) => w)) add('fell')
+        if (back) add('back')
+        if (center) add('center')
+        if (made) add('made')
+        if (made && back) add('madeBack')
       }
     } else if (task.kind === 'spare') {
       // 跟遊戲裡一樣的順序，只是只擺這幾支瓶
@@ -137,7 +162,7 @@ function runTask(task: Task): Tally {
       else if (n === task.pins.length - 1) t.ten++ // 只差一支（給第二輪挑組合用）
     } else {
       // 跟 Game.release() 一樣的順序：出手（含誤差）→ 這一球的油 → 滾 → 撞瓶
-      const th = ballType(task.key).throw(task.power, rng, REV_SPEED, HAND)
+      const th = ballType(task.key).throw(task.power, rng, REV_SPEED, task.hand ?? HAND)
       const oil = laneOil(rng)
       count(t, play(approach(th.ball(boardX(task.board), radians(task.aim)), oil), oil, rng)!.down)
     }
@@ -261,10 +286,10 @@ async function pins(): Promise<void> {
 const Z_AIM = LANE_LEN - 0.16 // 看球在這裡的位置（差不多是碰到 1 號瓶的地方，跟 demo.ts 一樣）
 const mid = (r: readonly [number, number]): number => (r[0] + r[1]) / 2
 
-/** 沒有誤差、油長正好 OIL_LEN 時，球到 1 號瓶的位置和進瓶角度（往左為正）；掉溝或停下來回傳 null。 */
-function meanPath(key: string, power: number, board: number, aim: number): [number, number] | null {
+/** 沒有誤差、油長正好 OIL_LEN 時，球到 1 號瓶的位置和進瓶角度（往左為正）；掉溝或停下來回傳 null。m：-1 是左手 */
+function meanPath(key: string, power: number, board: number, aim: number, m = MIRROR): [number, number] | null {
   const bt = ballType(key)
-  const th = new Throw(bt.speedAt(power), mid(bt.rev) * bt.revScale(power), MIRROR * radians(mid(bt.axis)), MIRROR * radians(mid(bt.tilt)), mid(bt.loft))
+  const th = new Throw(bt.speedAt(power), mid(bt.rev) * bt.revScale(power), m * radians(mid(bt.axis)), m * radians(mid(bt.tilt)), mid(bt.loft))
   const ball = th.ball(boardX(board), radians(aim))
   while (ball.z < Z_AIM) {
     ball.step(SIM_DT, OIL_LEN, false)
@@ -420,30 +445,182 @@ async function pit(): Promise<void> {
     const [px] = SPOTS[st.target]
     const x0 = px + offset - Math.tan(radians(angle)) * 0.45
     if (Math.abs(px + offset) > LANE_HW - 0.005 || Math.abs(x0) > LANE_HW - 0.005) return
-    tasks.push({ kind: 'pit', pins: st.pins, target: st.target, offset, angle, v, n, seed: 150000 + tasks.length })
+    tasks.push({ kind: 'place', pins: st.pins, target: st.target, offset, angle, v, n, seed: 150000 + tasks.length })
     owner.push(si)
   })))
   const res = await runAll(tasks)
   console.log(`\n4. 球坑反彈：USBC 的置瓶機認證，打到瓶 100 次，掉進球坑又彈回球瓶區的不能超過 4 次（球速 ${v} m/s、純滾動）\n`)
-  console.log(`  ${'擺法'.padEnd(16)}  打到瓶   有瓶掉進坑   彈回來   每 100 次`)
+  console.log(`   彈回來：整支進了球坑以後，瓶身又伸回球瓶區 ${BACK_MIN * 100} 公分以上（碰得到站著的瓶）；「重心也回來」是以前的算法\n`)
+  console.log(`  ${'擺法'.padEnd(16)}  打到瓶   有瓶掉進坑   彈回來   每 100 次   重心也回來`)
   sets.forEach((st, si) => {
     const mine = res.filter((_, i) => owner[i] === si)
-    const hits = mine.reduce((s, r) => s + r.ten, 0)
-    const fell = mine.reduce((s, r) => s + r.pins, 0)
-    const back = mine.reduce((s, r) => s + r.strikes, 0)
-    console.log(`  ${st.name.padEnd(16)}  ${pad(hits, 6)}   ${pad(fell, 10)}   ${pad(back, 6)}   ${pad(((100 * back) / Math.max(1, hits)).toFixed(1), 8)}`)
+    const sum = (k: string): number => mine.reduce((s, r) => s + leaf(r, k), 0)
+    const hits = sum('hit')
+    const fell = sum('fell')
+    const back = sum('back')
+    const center = sum('center')
+    const per = (k: number): string => ((100 * k) / Math.max(1, hits)).toFixed(1)
+    console.log(`  ${st.name.padEnd(16)}  ${pad(hits, 6)}   ${pad(fell, 10)}   ${pad(back, 6)}   ${pad(per(back), 8)}   ${pad(center, 5)}（${per(center)}）`)
   })
+  console.log(`\n  （${((Date.now() - t0) / 1000).toFixed(1)} 秒）`)
+}
+
+// ── 第 5 部分：同一排的 split ────────────────────────────────────
+/**
+ * 同一排的 split（8-10、7-9、4-6、7-10）：職業選手解掉 0.7～3.1%，遊戲裡幾乎解不掉（原因見 README 的「技術球」）。
+ *   a. 球直接擺在瓶前面（純滾動，跟第 4 部分一樣）：兩支瓶各自打，擊中位置 × 角度掃一遍，看哪裡解得掉、幾次是靠球坑彈回來
+ *   b. 含出手誤差：a 裡解掉最多的兩個擊中位置，找沒有誤差時剛好打在那裡的站位＋方向（技術球的範圍，直球、勾球、反手球
+ *      各兩組），每組丟 N 球。這是專門找的，玩家要知道打哪裡才打得出來；技術球的提示（第 3 部分）只看站位＋方向的格子
+ * ONLY=7-10 只量這幾個、N 改 b 每組幾球（預設 2000）、V 改 a 的球速（預設 7.5 m/s）；HAND=L 用左手丟（b）。
+ */
+async function split(): Promise<void> {
+  const t0 = Date.now()
+  const ids = process.env.ONLY?.split(',') ?? ['8-10', '7-9', '4-6', '7-10']
+  const sets = ids.map((id) => SPARES.find((st) => st.id === id)!).filter(Boolean)
+  const v = Number(process.env.V ?? 7.5)
+  const N = Number(process.env.N ?? 2000)
+  const power = 0.8
+  const reach = BALL_R + PIN_RMAX - 0.003
+  const offsets = Array.from({ length: 33 }, (_, i) => -reach + (2 * reach * i) / 32)
+  const angles = [-8, -6, -4, -2, 0, 2, 4, 6, 8]
+  type Cell = { set: number; target: number; offset: number }
+  const cells: Cell[] = []
+  const tasks: Task[] = []
+  sets.forEach((st, si) => st.pins.forEach((target) => angles.forEach((angle) => offsets.forEach((offset) => {
+    const [px] = SPOTS[target]
+    const x0 = px + offset - Math.tan(radians(angle)) * 0.45
+    if (Math.abs(px + offset) > LANE_HW - 0.003 || Math.abs(x0) > LANE_HW - 0.003) return
+    cells.push({ set: si, target, offset })
+    tasks.push({ kind: 'place', pins: [...st.pins], target, offset, angle, v, n: 40, seed: 200000 + tasks.length })
+  }))))
+  const ra = await runAll(tasks)
+
+  // b：解掉最多的擊中位置（角度合起來算），找站位＋方向
+  const KEYS = ['STRAIGHT', 'HOOK', 'REVERSE']
+  const [lo, hi] = SPARE_LIMITS.boards
+  const lim = Math.round(SPARE_LIMITS.aim * 10)
+  type Pick = { set: number; target: number; offset: number; key: string; board: number; aim: number }
+  const picks: Pick[] = []
+  const spots: { target: number; offset: number; made: number }[][] = sets.map((_, si) => {
+    const m = new Map<string, { target: number; offset: number; made: number }>()
+    cells.forEach((c, i) => {
+      if (c.set !== si) return
+      const k = `${c.target} ${c.offset}`
+      if (!m.has(k)) m.set(k, { target: c.target, offset: c.offset, made: 0 })
+      m.get(k)!.made += leaf(ra[i], 'made')
+    })
+    return [...m.values()].filter((e) => e.made > 0).sort((a, b) => b.made - a.made).slice(0, 2)
+  })
+  sets.forEach((_, si) => spots[si].forEach(({ target, offset }) => KEYS.forEach((key) => {
+    const [px, pz] = SPOTS[target]
+    const cands: { board: number; aim: number; err: number }[] = []
+    for (let board = lo; board <= hi; board++) {
+      for (let a = -lim; a <= lim; a++) {
+        const x = pathX(key, power, board, a / 10, [pz])
+        if (x === null) continue
+        const err = Math.abs(x[0] - (px + offset))
+        if (err < 0.01) cands.push({ board, aim: a / 10, err })
+      }
+    }
+    cands.sort((a, b) => a.err - b.err)
+    const chosen: typeof cands = []
+    for (const c of cands) if (chosen.length < 2 && !chosen.some((q) => Math.abs(q.board - c.board) < 3)) chosen.push(c)
+    for (const c of chosen) picks.push({ set: si, target, offset, key, board: c.board, aim: c.aim })
+  })))
+  const rb = await runAll(picks.map((c, i) => ({ kind: 'spare', pins: [...sets[c.set].pins], key: c.key, power, board: c.board, aim: c.aim, n: N, seed: 260000 + i })))
+
+  console.log(`\n5. 同一排的 split：a. 球直接擺在瓶前面（${v} m/s、純滾動，兩支瓶各自打，擊中位置 × 角度掃一遍）`)
+  console.log(`   b. ${HAND === 'left' ? '左手，' : ''}含出手誤差：a 解掉最多的擊中位置，沒有誤差時剛好打在那裡的站位＋方向，每組丟 ${N} 球（力道 ${power}）`)
+  console.log(`   擊中位置：球的路線延長到那支瓶那一排時，球心在瓶的中線往右幾公分；彈回來的算法跟第 4 部分一樣\n`)
+  sets.forEach((st, si) => {
+    const mine = ra.filter((_, i) => cells[i].set === si)
+    const sum = (k: string): number => mine.reduce((acc, r) => acc + leaf(r, k), 0)
+    const hit = sum('hit')
+    const made = sum('made')
+    const real = st.real === null ? '' : `，職業選手 ${st.real}%`
+    console.log(`  ${st.id}${real}`)
+    console.log(`    a. 打到 ${hit} 次，解掉 ${made} 次（${((100 * made) / Math.max(1, hit)).toFixed(2)}%），其中有瓶從球坑彈回來 ${sum('madeBack')} 次`)
+    if (spots[si].length === 0) {
+      console.log('    b. 直接擺都解不掉，不用找了')
+      return
+    }
+    console.log(`       解掉最多：${spots[si].map((e) => `打 ${e.target + 1} 號瓶 ${(e.offset * 100).toFixed(1)} cm（${e.made} 次）`).join('、')}`)
+    const mineB = picks.map((c, i) => ({ c, made: rb[i].strikes })).filter((e) => e.c.set === si)
+    const total = mineB.reduce((acc, e) => acc + e.made, 0)
+    const top = [...mineB].sort((a, b) => b.made - a.made)[0]
+    if (!top) {
+      console.log('    b. 站位＋方向打不到那裡')
+      return
+    }
+    console.log(`    b. ${mineB.length} 組共 ${mineB.length * N} 球，解掉 ${total} 次（${((100 * total) / (mineB.length * N)).toFixed(3)}%）；`
+      + `最好的一組 ${ballType(top.c.key).name} 站第 ${top.c.board} 片 方向 ${top.c.aim.toFixed(1)}°（打 ${top.c.target + 1} 號瓶）${top.made} 次（${((100 * top.made) / N).toFixed(2)}%）`)
+  })
+  console.log(`\n  （${((Date.now() - t0) / 1000).toFixed(1)} 秒）`)
+}
+
+// ── 第 6 部分：左右手 ────────────────────────────────────────────
+/**
+ * 左右手：同一組站位＋方向（左手用鏡像的那組：站 40 減那一片、方向相反）、同樣的種子，各丟 N 球比全倒率（力道 0.8）。
+ * 球道、瓶區左右對稱，左手只是把側旋、轉軸傾斜、出手的誤差反過來，差別應該在誤差內；
+ * 「最好的那組」（第 2 部分）每組只丟 200 球，誤差太大，不能拿來比左右手。
+ * 站位＋方向：沒有誤差時打進口袋（離 1 號瓶中線 2.5 吋，球往哪邊走就打另一邊）、進瓶角度最大的那組；
+ * 不用是最好的，左右一樣就好。N 改每手幾球（預設 4000；1000 球不夠，兩手相減的誤差有 ±2.2 個百分點）。
+ */
+async function hand(): Promise<void> {
+  const t0 = Date.now()
+  const N = Number(process.env.N ?? 4000)
+  const CH = 8 // 分成幾段平行跑（每段一個種子，左右手用同樣的種子）
+  const power = 0.8
+  const POCKET = 2.5 * INCH
+  type Pick = { key: string; board: number; aim: number; angle: number }
+  const picks: Pick[] = []
+  for (const bt of BALL_TYPES) {
+    let best: Pick | null = null
+    for (let board = 5; board <= 35; board++) {
+      for (let a = -30; a <= 30; a++) {
+        const r = meanPath(bt.key, power, board, a / 10, 1)
+        if (r === null || Math.abs(r[0] - Math.sign(r[1]) * POCKET) > 0.005) continue
+        if (best === null || Math.abs(r[1]) > Math.abs(best.angle)) best = { key: bt.key, board, aim: a / 10, angle: r[1] }
+      }
+    }
+    if (best) picks.push(best)
+  }
+  const tasks: Task[] = []
+  for (const c of picks) {
+    for (const h of ['right', 'left'] as const) {
+      for (let k = 0; k < CH; k++) {
+        const board = h === 'right' ? c.board : 40 - c.board
+        const aim = h === 'right' ? c.aim : -c.aim
+        tasks.push({ kind: 'ball', key: c.key, power, board, aim, n: Math.round(N / CH), seed: 300000 + k, hand: h })
+      }
+    }
+  }
+  const res = await runAll(tasks)
+  const n = Math.round(N / CH) * CH
+  console.log(`\n6. 左右手：同一組站位＋方向（左手用鏡像的那組）、同樣的種子，各丟 ${n} 球（力道 ${power}；站位是沒有誤差時打進口袋、進瓶角度最大的那組）\n`)
+  console.log(`  球種        右手的站位、方向       進瓶     右手      左手    左－右`)
+  picks.forEach((c, ci) => {
+    const rate = (hi: number): number => {
+      const base = (ci * 2 + hi) * CH
+      return res.slice(base, base + CH).reduce((acc, r) => acc + r.strikes, 0) / n
+    }
+    const r = rate(0)
+    const l = rate(1)
+    console.log(`  ${c.key.padEnd(10)}  站第 ${pad(c.board, 2)} 片 方向 ${pad(c.aim.toFixed(1), 4)}°   ${pad(c.angle.toFixed(1), 4)}°   ${pad((100 * r).toFixed(1), 5)}%   ${pad((100 * l).toFixed(1), 5)}%   ${pad(((l - r) * 100 >= 0 ? '+' : '') + ((l - r) * 100).toFixed(1), 5)}`)
+  })
+  const p = 0.4
+  console.log(`\n  ${n} 球的全倒率（四成左右）誤差大約 ±${(100 * Math.sqrt((p * (1 - p)) / n)).toFixed(1)} 個百分點，兩手相減 ±${(100 * Math.sqrt((2 * p * (1 - p)) / n)).toFixed(1)}`)
   console.log(`\n  （${((Date.now() - t0) / 1000).toFixed(1)} 秒）`)
 }
 
 // ── 進入點 ───────────────────────────────────────────────────────
 if (isMainThread) {
   const args = process.argv.slice(2)
-  const part = ['pins', 'balls', 'spares', 'pit'].includes(args[0]) ? args.shift() : undefined
+  const part = ['pins', 'balls', 'spares', 'pit', 'split', 'hand'].includes(args[0]) ? args.shift() : undefined
   for (const kv of args) {
     const m = /^([A-Z_]+)=(-?[0-9.]+(?:e-?[0-9]+)?)$/.exec(kv)
     if (!m || !(m[1] in DECK)) {
-      console.error(`用法：pnpm carry [pins|balls|spares|pit] [參數=值 ...]\n可以改的參數：${Object.keys(DECK).join(' ')}`)
+      console.error(`用法：pnpm carry [pins|balls|spares|pit|split|hand] [參數=值 ...]\n可以改的參數：${Object.keys(DECK).join(' ')}`)
       process.exit(1)
     }
     overrides[m[1]] = Number(m[2])
@@ -453,6 +630,8 @@ if (isMainThread) {
   if (part === undefined || part === 'balls') await balls()
   if (part === undefined || part === 'spares') await spares()
   if (part === undefined || part === 'pit') await pit()
+  if (part === 'split') await split()
+  if (part === 'hand') await hand()
 } else {
   overrides = workerData as Overrides
   applyOverrides(overrides)

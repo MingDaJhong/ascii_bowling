@@ -256,7 +256,7 @@ describe('球坑', () => {
       if (!p.gone && p.vz < back) back = p.vz
     }, 0.3)
     expect(back, '往回彈').toBeLessThan(-0.05 * v)
-    expect(back, '軟墊吸收一大半的力道（E_BACK 0.4）').toBeGreaterThan(-0.5 * v)
+    expect(back, '軟墊吸收一大半的力道（E_BACK 0.35）').toBeGreaterThan(-0.5 * v)
     expect(deepest, '陷進緩衝墊（公尺）').toBeLessThan(0.01)
   })
 

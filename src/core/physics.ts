@@ -44,7 +44,7 @@ export const DECK = {
   E_PIN: 0.65, // 瓶撞瓶
   E_FLOOR: 0.3, // 瓶摔到地板
   E_WALL: 0.6, // 瓶撞到兩側的擋板
-  E_BACK: 0.4, // 瓶撞到球坑後面的緩衝墊（吊著的軟墊，會吸收一大半的力道；照 USBC 的反彈測試調到 1% 左右，見 carry.ts 的 pit()）
+  E_BACK: 0.35, // 瓶撞到球坑後面的緩衝墊（吊著的軟墊，會吸收一大半的力道；照 USBC 的反彈測試調到 1～2%，上限是 4%，見 carry.ts 的 pit()）
   MU_BALL: 0.1, // 摩擦係數：球和瓶
   MU_PIN: 0.2, // 瓶和瓶
   MU_FLOOR: 0.25, // 瓶在地板上滑
@@ -651,6 +651,16 @@ export class PinBody implements Dyn {
     const below = -PIT_OUT - top
     if (below < 0) return false
     return this.vy <= 0 || this.vy * this.vy < 2 * G * below
+  }
+
+  /** 瓶身最靠近球道的那一點的 z（量測用：瓶有沒有從球坑回到球瓶區上面，見 carry.ts 的 pit()）；只讀，不影響物理 */
+  nearZ(): number {
+    const az = this.az
+    const bz = this.cz - az * PIN_CM
+    const s = Math.sqrt(Math.max(0.0, 1 - az * az)) // 瓶身每一圈最靠近球道的那一點，比圈的中心近 r * s
+    let near = INF
+    for (let i = 0; i < MER.length; i++) near = Math.min(near, bz + az * MER_Z[i] - MER_R[i] * s)
+    return near
   }
 
   /** 最後算不算倒了：掉進球坑、歪著靠在別的東西上、被推出球瓶區（站在溝槽裡也算倒）。 */
