@@ -2,6 +2,7 @@
  * 球道、球瓶的尺寸和燈光，還有大家都會用到的小工具。（移植自 bowling/world.py）
  *
  * 座標（單位：公尺，大致照正式規格）：x 往右、y 往上、z 從犯規線往球瓶的方向。
+ * 只有球瓶區後緣（PIT_Z）跟 Python 版不一樣：Python 版比真的長 18 公分，網頁版照正式規格（Python 版的留在 PY_PIT_Z，畫面比對用）。
  */
 import { pyRound } from './py'
 
@@ -18,9 +19,11 @@ export const WALL_X = LANE_HW + GUTTER_W // 溝槽外緣，球瓶區兩側的擋
 export const KICK_Z = LANE_LEN - 1.2 // 擋板從哪裡開始
 export const KICK_H = 0.75 // 擋板多高
 export const DECK_Z = LANE_LEN - 0.3 // 球瓶區（pin deck）從這裡開始
-export const PIT_Z = LANE_LEN + 1.05 // 球瓶區後緣，再往後是球坑
-export const PIT_Y = -0.3 // 球坑底的高度
-export const BACK_Z = PIT_Z + 0.9 // 球坑後面的布幕
+export const PIT_Z = LANE_LEN + (34 + 3 / 16) * 0.0254 // 球瓶區後緣，再往後是球坑：1 號瓶的中心到球坑 34 3/16 吋，7～10 號瓶離坑邊 3 吋（正式規格）
+export const PY_PIT_Z = LANE_LEN + 1.05 // Python 版的球瓶區後緣（7～10 號瓶離坑邊 26 公分）：render() 的 View 沒給 pit 時用這個，畫面才跟 Python 版一樣
+export const PIT_Y = -0.3 // 球坑底的高度（USBC 規定至少比球瓶區低 4¾ 吋）
+export const PIT_LEN = 0.9 // 球坑多長：後面的緩衝墊離球瓶區後緣多遠（USBC 規定至少 35 吋）
+export const BACK_Z = PIT_Z + PIT_LEN // 球坑後面的緩衝墊（畫面上是一片黑的布幕）
 export const MASK_Z = LANE_LEN + 0.8 // 遮板（擋住置瓶機）的位置
 export const MASK_Y = 0.58 // 遮板下緣高度
 

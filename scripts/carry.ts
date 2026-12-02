@@ -5,6 +5,7 @@
  *     pnpm carry                    兩部分都跑
  *     pnpm carry pins               只跑第 1 部分（瓶區）
  *     pnpm carry balls              只跑第 2 部分（各球種）
+ *     pnpm carry pit                只跑第 4 部分（球坑反彈）
  *     pnpm carry pins E_PIN=0.6     改 physics.ts 的 DECK 參數試試看（可以好幾個），不用改程式
  *     N=400 pnpm carry pins         每一格多丟幾球（預設 200，越多越準也越慢）
  *     V=7.5 pnpm carry pins         第 1 部分的球速（m/s，預設 6.5）
@@ -14,6 +15,8 @@
  *    跟 USBC 的實測曲線比對。只看瓶子的物理，跟出手誤差、油都無關。
  * 2. 各球種：照玩家的操作（站位、方向、力道）找出最好的幾組，含出手誤差和油的變化，
  *    看每種球最多能打出幾成全倒、能打出五成以上的組合有多少。
+ * 3. 技術球：每個球瓶陣最好的站位＋方向能解掉幾成（spares()）。
+ * 4. 球坑反彈：照 USBC 認證置瓶機的反彈測試，打到瓶以後，有多少次球瓶掉進球坑又彈回球瓶區。
  *
  * 亂數用固定的種子，程式沒改的話每次跑出來的數字都一樣，改了物理才看得出差別。
  * 用 worker_threads 平行跑；每一格各自有種子，所以結果跟分給哪個 worker 無關。
@@ -23,10 +26,10 @@
 import { availableParallelism } from 'node:os'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { BALL_TYPES, REV_SPEED, ballType, type Hand } from '../src/core/balls'
-import { Ball, DECK, OIL_LEN, SIM_DT, Throw, approach, laneOil, play, type Approach } from '../src/core/physics'
+import { Ball, DECK, OIL_LEN, SIM_DT, Throw, approach, laneOil, play, type Approach, type GiveUp } from '../src/core/physics'
 import { PyRandom, degrees, radians } from '../src/core/py'
 import { SPARES, SPARE_LIMITS } from '../src/core/spares'
-import { BALL_R, LANE_LEN, SPOTS, boardX } from '../src/core/world'
+import { BALL_R, LANE_HW, LANE_LEN, PIN_RMAX, PIT_Z, SPOTS, boardX } from '../src/core/world'
 
 // ── USBC 的實測（Pin Carry Study, Bowl Expo 2009，"ALL APPROVED PINS" 三張圖，從圖上讀的，誤差約 ±2%）────
 // 橫軸是球離 1 號瓶中線多遠（吋，往 3 號瓶那邊），從 0.5 到 5.5 每 0.25 吋一點。
@@ -53,6 +56,7 @@ type Task =
   | { kind: 'pins'; offset: number; angle: number; v: number; n: number; seed: number }
   | { kind: 'ball'; key: string; power: number; board: number; aim: number; n: number; seed: number }
   | { kind: 'spare'; pins: number[]; key: string; power: number; board: number; aim: number; n: number; seed: number }
+  | { kind: 'pit'; pins: number[]; target: number; offset: number; angle: number; v: number; n: number; seed: number }
 
 interface Tally {
   strikes: number // 全倒（技術球：解掉）幾次
@@ -67,6 +71,18 @@ function rollIn(offset: number, angle: number, v: number): Approach {
   const th = radians(angle)
   const x0 = offset + Math.tan(th) * (LANE_LEN - z0) // 照這個方向滾到 1 號瓶那一排時，剛好在 offset
   const vx = -v * Math.sin(th)
+  const vz = v * Math.cos(th)
+  const ball = new Ball(x0, BALL_R, z0, vx, vz, vz / BALL_R, 0.0, -vx / BALL_R)
+  return { ball, balls: [], track: [], t: 0.0, step: 0 }
+}
+
+/** 球擺在 target 號瓶前面直直滾過去（angle 往右為正），經過那支瓶那一排時，球心在瓶的中線往右 offset 的地方。 */
+function aimAt(target: number, offset: number, angle: number, v: number): Approach {
+  const [px, pz] = SPOTS[target]
+  const z0 = pz - 0.45
+  const th = radians(angle)
+  const x0 = px + offset - Math.tan(th) * (pz - z0)
+  const vx = v * Math.sin(th)
   const vz = v * Math.cos(th)
   const ball = new Ball(x0, BALL_R, z0, vx, vz, vz / BALL_R, 0.0, -vx / BALL_R)
   return { ball, balls: [], track: [], t: 0.0, step: 0 }
@@ -90,6 +106,26 @@ function runTask(task: Task): Tally {
   for (let i = 0; i < task.n; i++) {
     if (task.kind === 'pins') {
       count(t, play(rollIn(task.offset, task.angle, task.v), OIL_LEN, rng)!.down)
+    } else if (task.kind === 'pit') {
+      // 掉進球坑：瓶的中心超過球瓶區後緣一支瓶的半徑；彈回來：之後中心又回到球瓶區上面，而且在地板以上
+      const went = new Array<boolean>(10).fill(false)
+      let back = false
+      let hit = false
+      const watch: GiveUp = (_t, _tHit, ps) => {
+        ps.forEach((p, k) => {
+          if (p.gone) return
+          if (p.cz > PIT_Z + PIN_RMAX) went[k] = true
+          else if (went[k] && p.cz < PIT_Z && p.cy > 0) back = true
+        })
+        if (ps[task.target].moving) hit = true
+        return false
+      }
+      play(aimAt(task.target, task.offset, task.angle, task.v), OIL_LEN, rng, task.pins, watch)
+      if (hit) {
+        t.ten++ // 打到瓶
+        if (went.some((w) => w)) t.pins++ // 有瓶掉進球坑
+        if (back) t.strikes++ // 有瓶彈回來
+      }
     } else if (task.kind === 'spare') {
       // 跟遊戲裡一樣的順序，只是只擺這幾支瓶
       const th = ballType(task.key).throw(task.power, rng, REV_SPEED, HAND)
@@ -360,14 +396,54 @@ async function spares(): Promise<void> {
   console.log(`\n  （${((Date.now() - t0) / 1000).toFixed(1)} 秒）`)
 }
 
+// ── 第 4 部分：球坑反彈 ──────────────────────────────────────────
+/**
+ * USBC 認證置瓶機的「球瓶反彈測試」（String Pinsetter Approval SOP）：19 mph 以上的球，擺 2-7-8-10 打 10 號瓶、
+ * 擺 4-6-7-10 打 6 號瓶，各打到 100 次；球瓶被打進球坑、又彈回球瓶區的，每 100 次不能超過 4 次。
+ * 真實的球坑會彈回來，但很少：電視轉播上解掉的四次 7-10 都是這樣解的。
+ * 這裡把球直接擺在瓶前面，擊中位置（打得到的範圍）× 角度掃一遍；球心不能超出球道（不然就掉溝了）。
+ */
+async function pit(): Promise<void> {
+  const t0 = Date.now()
+  const n = Number(process.env.N ?? 40)
+  const v = Number(process.env.V ?? 7.8)
+  const sets: { name: string; pins: number[]; target: number }[] = [
+    { name: '2-7-8-10 打 10 號', pins: [1, 6, 7, 9], target: 9 },
+    { name: '4-6-7-10 打 6 號', pins: [3, 5, 6, 9], target: 5 },
+  ]
+  const reach = BALL_R + PIN_RMAX - 0.005
+  const offsets = Array.from({ length: 17 }, (_, i) => -reach + (2 * reach * i) / 16)
+  const angles = [-6, -3, 0, 3, 6]
+  const tasks: Task[] = []
+  const owner: number[] = []
+  sets.forEach((st, si) => angles.forEach((angle) => offsets.forEach((offset) => {
+    const [px] = SPOTS[st.target]
+    const x0 = px + offset - Math.tan(radians(angle)) * 0.45
+    if (Math.abs(px + offset) > LANE_HW - 0.005 || Math.abs(x0) > LANE_HW - 0.005) return
+    tasks.push({ kind: 'pit', pins: st.pins, target: st.target, offset, angle, v, n, seed: 150000 + tasks.length })
+    owner.push(si)
+  })))
+  const res = await runAll(tasks)
+  console.log(`\n4. 球坑反彈：USBC 的置瓶機認證，打到瓶 100 次，掉進球坑又彈回球瓶區的不能超過 4 次（球速 ${v} m/s、純滾動）\n`)
+  console.log(`  ${'擺法'.padEnd(16)}  打到瓶   有瓶掉進坑   彈回來   每 100 次`)
+  sets.forEach((st, si) => {
+    const mine = res.filter((_, i) => owner[i] === si)
+    const hits = mine.reduce((s, r) => s + r.ten, 0)
+    const fell = mine.reduce((s, r) => s + r.pins, 0)
+    const back = mine.reduce((s, r) => s + r.strikes, 0)
+    console.log(`  ${st.name.padEnd(16)}  ${pad(hits, 6)}   ${pad(fell, 10)}   ${pad(back, 6)}   ${pad(((100 * back) / Math.max(1, hits)).toFixed(1), 8)}`)
+  })
+  console.log(`\n  （${((Date.now() - t0) / 1000).toFixed(1)} 秒）`)
+}
+
 // ── 進入點 ───────────────────────────────────────────────────────
 if (isMainThread) {
   const args = process.argv.slice(2)
-  const part = args[0] === 'pins' || args[0] === 'balls' || args[0] === 'spares' ? args.shift() : undefined
+  const part = ['pins', 'balls', 'spares', 'pit'].includes(args[0]) ? args.shift() : undefined
   for (const kv of args) {
     const m = /^([A-Z_]+)=(-?[0-9.]+(?:e-?[0-9]+)?)$/.exec(kv)
     if (!m || !(m[1] in DECK)) {
-      console.error(`用法：pnpm carry [pins|balls|spares] [參數=值 ...]\n可以改的參數：${Object.keys(DECK).join(' ')}`)
+      console.error(`用法：pnpm carry [pins|balls|spares|pit] [參數=值 ...]\n可以改的參數：${Object.keys(DECK).join(' ')}`)
       process.exit(1)
     }
     overrides[m[1]] = Number(m[2])
@@ -376,6 +452,7 @@ if (isMainThread) {
   if (part === undefined || part === 'pins') await pins()
   if (part === undefined || part === 'balls') await balls()
   if (part === undefined || part === 'spares') await spares()
+  if (part === undefined || part === 'pit') await pit()
 } else {
   overrides = workerData as Overrides
   applyOverrides(overrides)

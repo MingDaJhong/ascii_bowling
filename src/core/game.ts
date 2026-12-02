@@ -22,7 +22,7 @@ import { ALL_PINS, approach, laneOil, playSteps, rackPoses, type Approach, type 
 import { fmtFixed, pyRound, radians, round2, type Rng } from './py'
 import { BANNER_ROWS, Grid, IDENTITY, putBanner, render, type Frame, type View } from './render'
 import { Replay, aimCamera } from './replay'
-import { BALL_R, BALL_Z0, boardX } from './world'
+import { BALL_R, BALL_Z0, PIT_Z, boardX } from './world'
 
 export const SEED: number | null = null // 填整數的話每次執行，同樣的操作會得到同樣的結果（除錯用；跟 Python 版同一個種子結果也一樣）
 export const TONE = true // 灰階模式：每個字再用灰階調亮暗（C 切換；false = 原本的單色）
@@ -320,7 +320,7 @@ export class Game {
     const guide = [x0, BALL_Z0, Math.tan(radians(this.aim)), GUIDE_LEN] as const
     return {
       cam: aimCamera(x0), ball: [x0, BALL_R, BALL_Z0], rots: [IDENTITY], poses: rackPoses(this.rack),
-      holes: this.ballType.holes, guide,
+      holes: this.ballType.holes, guide, pit: PIT_Z,
     }
   }
 

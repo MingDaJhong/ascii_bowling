@@ -9,7 +9,7 @@
 import { REC_DT, quatToMat } from './physics'
 import { CAM_PITCH, Frame, type View } from './render'
 import { MOTION_BLUR, SHUTTER, type Replay } from './replay'
-import { LANE_LEN, PIN_GAP, ROW_GAP, type Vec3 } from './world'
+import { LANE_LEN, PIN_GAP, PIT_Z, ROW_GAP, type Vec3 } from './world'
 
 export const SLOW = 0.3 // 放慢成幾倍速
 export const PIN_CAM = 2.4 // 鏡頭離球瓶區中間多遠（公尺），畫面夠寬的時候
@@ -75,6 +75,7 @@ export class SlowMo {
       poses: r.rec.poses[k],
       holes: r.ballType.holes,
       oil: [Math.min(b[2], r.trackEnd) - 0.25, r.track],
+      pit: PIT_Z,
     }
   }
 }

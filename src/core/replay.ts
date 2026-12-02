@@ -2,7 +2,7 @@
 import type { BallType } from './balls'
 import { REC_DT, quatToMat, type Recording } from './physics'
 import { TRACK_DZ, type View } from './render'
-import { BALL_Z0, LANE_LEN, type Vec3 } from './world'
+import { BALL_Z0, LANE_LEN, PIT_Z, type Vec3 } from './world'
 
 export const CAM_BACK = 1.4 // 鏡頭在球後方多遠
 export const CAM_PULL = 0.45 // 出手後球先「衝出去」，跟鏡頭再拉開多少
@@ -81,6 +81,7 @@ export class Replay {
       poses: rec.poses[k],
       holes: this.ballType.holes,
       oil: [Math.min(ball[2], this.trackEnd) - 0.25, this.track],
+      pit: PIT_Z,
     }
   }
 }

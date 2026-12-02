@@ -44,10 +44,12 @@ export const DECK = {
   E_PIN: 0.65, // 瓶撞瓶
   E_FLOOR: 0.3, // 瓶摔到地板
   E_WALL: 0.6, // 瓶撞到兩側的擋板
+  E_BACK: 0.4, // 瓶撞到球坑後面的緩衝墊（吊著的軟墊，會吸收一大半的力道；照 USBC 的反彈測試調到 1% 左右，見 carry.ts 的 pit()）
   MU_BALL: 0.1, // 摩擦係數：球和瓶
   MU_PIN: 0.2, // 瓶和瓶
   MU_FLOOR: 0.25, // 瓶在地板上滑
   MU_WALL: 0.2, // 瓶擦過擋板
+  MU_BACK: 0.3, // 瓶擦過緩衝墊
   ROLL_DAMP: 3.0, // 瓶子貼著地板滾、打轉，每秒慢下來的比例（地板不是完美的平面）
   // 每一球的小小變數：真實的球道上，置瓶機每次擺的位置差個幾毫米、每支瓶重量差一點、瓶身也不是完美的旋轉體，
   // 所以同樣一球打進口袋，有時全倒、有時留下一支。（出手的誤差在 balls.ts。）
@@ -70,6 +72,7 @@ const SLEEP_W = 0.4 // 角速度（rad/s）都低於這些、
 const SLEEP_T = 0.2 // 持續這麼久（秒），就當成停下來了，不再計算
 const DOWN_TILT = 0.35 // 最後歪超過這個角度（弧度，20°）就算倒：瓶底撐不住，一定是靠在別的東西上
 const FALL_TILT = 1.0 // 歪超過這個角度（弧度）就記下「倒下的時間」
+const PIT_OUT = 0.02 // 掉進球坑的瓶，最高的地方比球瓶區的地板低這麼多（公尺），而且爬不上來，就拿掉（見 outOfPlay()）
 
 export const INF = Infinity
 
@@ -612,20 +615,12 @@ export class PinBody implements Dyn {
       this.wy *= f
       this.wz *= f
     }
-    if (this.cz > PIT_Z && this.cy < -0.05) {
-      // 掉進球坑
+    if (this.cz > PIT_Z && this.outOfPlay()) {
+      // 掉進球坑，回不來了（真的球坑底下是輸送帶，會把瓶往後送進置瓶機）
       this.gone = true
       this.moving = false
       this.fall(t)
       return
-    }
-    if (this.cz > BACK_Z - 0.08) {
-      // 撞到後面的布幕，掉下去
-      this.cz = BACK_Z - 0.08
-      if (this.vz > 0) this.vz *= -0.15
-      this.wx *= 0.5
-      this.wy *= 0.5
-      this.wz *= 0.5
     }
     if (this.ay < Math.cos(FALL_TILT)) this.fall(t)
     // 夠慢一陣子就睡著
@@ -635,7 +630,27 @@ export class PinBody implements Dyn {
     if (this.still > SLEEP_T) {
       this.moving = false
       this.vx = this.vy = this.vz = this.wx = this.wy = this.wz = 0.0
+      if (this.cz > PIT_Z) {
+        // 停在球坑裡（站著、靠著台階）：一樣送走
+        this.gone = true
+        this.fall(t)
+      }
     }
+  }
+
+  /**
+   * 在球坑裡、整支都比球瓶區的地板低，往上的速度也不夠爬上來：不可能再碰到球瓶區上的東西了。
+   * 還在坑的上方飛、撞到緩衝墊彈回來的，都還要繼續算（真的球坑偶爾會把瓶彈回球瓶區，見 carry.ts 的 pit()）。
+   */
+  private outOfPlay(): boolean {
+    const ay = this.ay
+    const by = this.cy - ay * PIN_CM
+    const s = Math.sqrt(Math.max(0.0, 1 - ay * ay)) // 瓶身每一圈最高的那一點，比圈的中心高 r * s
+    let top = -INF
+    for (let i = 0; i < MER.length; i++) top = Math.max(top, by + ay * MER_Z[i] + MER_R[i] * s)
+    const below = -PIT_OUT - top
+    if (below < 0) return false
+    return this.vy <= 0 || this.vy * this.vy < 2 * G * below
   }
 
   /** 最後算不算倒了：掉進球坑、歪著靠在別的東西上、被推出球瓶區（站在溝槽裡也算倒）。 */
@@ -1105,6 +1120,19 @@ function pinWorld(pin: PinBody, cs: Contacts): void {
         ringPoints(pin, cs, true, move)
       }
       for (const e of EDGES) pinEdge(pin, e, cs, move)
+    }
+  }
+  // 球坑後面的緩衝墊：每一圈最靠後的那一點
+  if (pin.cz + PIN_REACH > BACK_Z - MARGIN - move) {
+    ringDir(pin, 0.0, 0.0, 1.0)
+    for (let i = 1; i < MER.length; i++) {
+      const h = MER_Z[i]
+      const r = MER_R[i]
+      const px = bx + ax * h + r * RD[0]
+      const py = by + ay * h + r * RD[1]
+      const pz = bz + az * h + r * RD[2]
+      const depth = pz - BACK_Z
+      if (near(depth, velAlong(pin, px, py, pz, 0.0, 0.0, -1.0))) cs.add(pin, null, px, py, pz, 0.0, 0.0, -1.0, depth, DECK.E_BACK, DECK.MU_BACK, 0.0)
     }
   }
   // 兩側擋板：每一圈最靠外的那一點

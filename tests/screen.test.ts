@@ -16,7 +16,7 @@ import { finish } from '../src/core/physics'
 import { PyRandom } from '../src/core/py'
 import { Replay, aimCamera } from '../src/core/replay'
 import { SLOW, SlowMo, canSlowMo } from '../src/core/slowmo'
-import { BALL_Z0, PIN_H, SPOTS, type Vec3 } from '../src/core/world'
+import { BALL_Z0, PIN_H, PIT_Z, PY_PIT_Z, SPOTS, type Vec3 } from '../src/core/world'
 import { CHARS, Frame, Grid, INK, LITERAL, MAT, arrowSpot, lensFrame, put, putAimMark, putArrows, putBanner, putInset, render } from '../src/core/render'
 import { FrameWatch, INK_TOL, boxBlur, drawEvery, fitRamp } from '../src/platform/calibrate'
 import { dragGain } from '../src/platform/input'
@@ -348,6 +348,26 @@ describe('球瓶區的慢動作重播', () => {
       const ball = render(fr, mo.view(hit), true).mat.filter((m) => (m & 0x7f) === MAT.BALL).length
       expect(ball, `${W} × ${H}`).toBeGreaterThan(20)
     }
+  })
+
+  it('球瓶區照真的尺寸畫（View.pit）：比 Python 版短的那一截變成球坑，其他不變', () => {
+    expect(PY_PIT_Z - PIT_Z, '短了多少（公尺）').toBeCloseTo(0.18, 2)
+    const fr = new Frame(168, 39)
+    const mo = new SlowMo(shot.replay, fr)
+    const g = new Game(new PyRandom(1))
+    for (const v of [mo.view(0), shot.replay.view(0), g.view(0)]) expect(v.pit).toBe(PIT_Z) // 遊戲的畫面都給真的尺寸
+    const real = render(fr, mo.view(0), true)
+    const py = render(fr, { ...mo.view(0), pit: undefined }, true) // 不給就是 Python 版（render.test.ts 照樣比對）
+    let deck = 0
+    for (let i = 0; i < real.mat.length; i++) {
+      const a = py.mat[i] & 0x7f
+      const b = real.mat[i] & 0x7f
+      if (a === b) continue
+      expect([MAT.DECK, MAT.GUTTER, MAT.KICK]).toContain(a)
+      expect(b).toBe(MAT.DARK)
+      if (a === MAT.DECK) deck++
+    }
+    expect(deck, '球瓶區最後那一截').toBeGreaterThan(0)
   })
 
   it('球沒碰到瓶就沒有重播', () => {

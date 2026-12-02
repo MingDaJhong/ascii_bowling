@@ -21,8 +21,8 @@ import type { Hole } from './balls'
 import type { Mat3, Pose } from './physics'
 import { degrees, pySum, radians } from './py'
 import {
-  BACK_Z, BALL_R, BOARD_W, DECK_Z, GUTTER_W, KICK_H, KICK_Z, L_BALL, L_PIN, LANE_HW, LANE_LEN,
-  MASK_Y, MASK_Z, PIN_H, PIN_N, PIN_RAD, PIN_RMAX, PIN_SLOPE, PIN_STRIPE, PIT_Y, PIT_Z,
+  BALL_R, BOARD_W, DECK_Z, GUTTER_W, KICK_H, KICK_Z, L_BALL, L_PIN, LANE_HW, LANE_LEN,
+  MASK_Y, MASK_Z, PIN_H, PIN_N, PIN_RAD, PIN_RMAX, PIN_SLOPE, PIN_STRIPE, PIT_LEN, PIT_Y, PY_PIT_Z,
   SPOTS, WALL_X, hash01, normalize, type Vec3,
 } from './world'
 
@@ -130,6 +130,8 @@ export class Grid {
  *   holes 球上的指孔
  *   oil   (油痕畫到哪個 z, 路線：每 TRACK_DZ 公尺一個 x)，null 就不畫
  *   guide (起點 x, 起點 z, 斜率 dx/dz, 長度)：地上的瞄準線，null 就不畫
+ *   pit   球瓶區後緣的 z（再往後是球坑，PIT_LEN 之後是緩衝墊）。網頁版才有：不給就是 Python 版的尺寸 PY_PIT_Z，
+ *         遊戲的畫面都給真的尺寸 PIT_Z（Game、Replay、SlowMo 的 view()）；跟 Python 版比對的測試不給
  */
 export interface View {
   cam: Vec3
@@ -139,6 +141,7 @@ export interface View {
   holes: readonly Hole[]
   oil?: readonly [number, readonly number[]] | null
   guide?: readonly [number, number, number, number] | null
+  pit?: number
 }
 
 export function smooth01(x: number): number {
@@ -225,6 +228,8 @@ function drawBackground(fr: Frame, view: View, shades: Shade[], buf: Buffers): v
   const { W, H, sx, dsx, dlen } = fr
   const { vals, depth, shiny, tex, mat } = buf
   const [ox, oy, oz] = view.cam
+  const pitZ = view.pit ?? PY_PIT_Z
+  const backZ = pitZ + PIT_LEN
   const halfW = fr.cx - 0.5
   const col = (x: number, t: number): number => (x - ox) / (t * dsx) + halfW // 視線參數 t 那一列上，x 位置對應到第幾欄
 
@@ -236,12 +241,12 @@ function drawBackground(fr: Frame, view: View, shades: Shade[], buf: Buffers): v
     let maskLit = 0
     if (a < -1e-9) {
       let t = -oy / a
-      if (oz + t * b < PIT_Z) {
+      if (oz + t * b < pitZ) {
         best = t
         kind = 'floor'
       } else {
         t = (PIT_Y - oy) / a
-        if (oz + t * b < BACK_Z) {
+        if (oz + t * b < backZ) {
           best = t
           kind = 'dark' // 球坑底
         }
@@ -269,7 +274,7 @@ function drawBackground(fr: Frame, view: View, shades: Shade[], buf: Buffers): v
           maskLit = Math.min(1.0, lit)
         }
       }
-      t = (BACK_Z - oz) / b // 球坑後面的布幕
+      t = (backZ - oz) / b // 球坑後面的布幕
       if (t < best && PIT_Y <= oy + t * a && oy + t * a <= MASK_Y + 1.4) {
         best = t
         kind = 'dark'
@@ -306,7 +311,7 @@ function drawBackground(fr: Frame, view: View, shades: Shade[], buf: Buffers): v
       if (t <= 0 || t >= best) return
       const y = oy + t * a
       const z = oz + t * b
-      if (y >= 0 && y <= KICK_H && z >= KICK_Z && z <= BACK_Z) {
+      if (y >= 0 && y <= KICK_H && z >= KICK_Z && z <= backZ) {
         let v = 0.03 + 0.04 * Math.exp(-sq((z - LANE_LEN - 0.4) / 1.6))
         if ((z - KICK_Z) % 0.5 < t * dlen[idx] * footK * 2) v *= 0.4 // 擋板的接縫
         vals[idx] = v

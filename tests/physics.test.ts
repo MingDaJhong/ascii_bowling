@@ -15,7 +15,7 @@ import {
 } from '../src/core/physics'
 import { PyRandom, radians } from '../src/core/py'
 import { Frame, render } from '../src/core/render'
-import { BALL_R, DECK_Z, LANE_LEN, PIN_H, PIN_PROFILE, WALL_X, boardX } from '../src/core/world'
+import { BACK_Z, BALL_R, DECK_Z, LANE_LEN, PIN_H, PIN_PROFILE, PIN_RMAX, PIT_Y, PIT_Z, WALL_X, boardX } from '../src/core/world'
 
 const INCH = 0.0254
 
@@ -208,6 +208,65 @@ describe('整球', () => {
     expect(rate(0.0, 0, 20, 2), '正面').toBeLessThanOrEqual(0.3)
     const sweep = (ang: number): number => [1.0, 1.5, 3.25, 3.75, 4.25].reduce((s, off, i) => s + rate(off, ang, 12, 100 + i), 0)
     expect(sweep(6), '口袋邊緣：6° 比 2° 好打').toBeGreaterThan(sweep(2) + 0.5)
+  })
+})
+
+describe('球坑', () => {
+  /** 一支瓶照 setup 擺好、給速度，每一步呼叫 each，算到拿掉或停下來（最多 T 秒）。 */
+  const pitPin = (setup: (p: PinBody) => void, each: (p: PinBody) => void = () => {}, T = 3): { pin: PinBody; t: number } => {
+    const pin = new PinBody(0.0, PIT_Z - 0.3, new PyRandom(3))
+    setup(pin)
+    pin.moving = true
+    const deck = new PinDeck(null, [pin], null)
+    let t = 0
+    for (; t < T && pin.moving; t += SIM_DT) {
+      deck.step(t, OIL_LEN)
+      each(pin)
+    }
+    return { pin, t }
+  }
+
+  it('滑進球坑的瓶：整支掉到球瓶區的地板以下才拿掉', () => {
+    let low = Infinity // 還在場上時，重心最低到哪裡
+    const { pin, t } = pitPin((p) => {
+      p.setAxis(1, 0, 0) // 橫躺著往後滑
+      p.cy = 0.06
+      p.vz = 1.5
+    }, (p) => {
+      if (!p.gone) low = Math.min(low, p.cy)
+    })
+    expect(pin.gone).toBe(true)
+    expect(pin.isDown()).toBe(true)
+    expect(pin.cz).toBeGreaterThan(PIT_Z)
+    expect(low + PIN_RMAX, '橫躺的瓶整支都在地板以下才拿掉').toBeLessThan(0)
+    expect(low + PIN_RMAX, '不會等太久').toBeGreaterThan(-0.06)
+    expect(t).toBeLessThan(1.5)
+  })
+
+  it('飛進球坑撞到後面的緩衝墊：彈回來，但慢很多，也不會穿過去', () => {
+    const v = 5
+    let back = 0 // 彈回來的速度
+    let deepest = 0 // 瓶身最後面的地方超過緩衝墊多少
+    pitPin((p) => {
+      p.cy = 0.3
+      p.cz = BACK_Z - 0.5
+      p.vz = v
+    }, (p) => {
+      if (!p.gone) deepest = Math.max(deepest, p.cz + PIN_RMAX - BACK_Z)
+      if (!p.gone && p.vz < back) back = p.vz
+    }, 0.3)
+    expect(back, '往回彈').toBeLessThan(-0.05 * v)
+    expect(back, '軟墊吸收一大半的力道（E_BACK 0.4）').toBeGreaterThan(-0.5 * v)
+    expect(deepest, '陷進緩衝墊（公尺）').toBeLessThan(0.01)
+  })
+
+  it('停在球坑裡的瓶也會拿掉（真的球坑底下的輸送帶會把瓶送走）', () => {
+    const { pin, t } = pitPin((p) => {
+      p.cz = PIT_Z + 0.3
+      p.cy = PIT_Y + PIN_CM // 站在坑底
+    })
+    expect(pin.gone).toBe(true)
+    expect(t).toBeLessThan(1)
   })
 })
 
