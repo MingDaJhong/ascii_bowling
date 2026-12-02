@@ -1416,6 +1416,11 @@ export class PinDeck {
   readonly knock = [0.0, 0.0, 0.0, 0.0]
   readonly knockX = [0.0, 0.0, 0.0, 0.0]
   private knockMax = [0.0, 0.0, 0.0, 0.0]
+  /**
+   * 量測用（scripts/carry.ts 的 backend()）：瓶撞上地板、擋板這些不會動的東西時呼叫（瓶、接觸點的 x、z、法線往上的分量、衝量 N·s）。
+   * 跟 knock 一樣只是把解完的衝量抄出來，不能改任何東西；遊戲裡永遠是 null。
+   */
+  static probe: ((pin: PinBody, x: number, z: number, ny: number, jn: number) => void) | null = null
 
   constructor(
     public ball: Ball | null,
@@ -1467,6 +1472,7 @@ export class PinDeck {
       if (c.b === null) {
         if (c.a === this.bd) continue // 球被壓在地板上
         k = c.ny > 0.7 ? KNOCK.FLOOR : KNOCK.WALL
+        if (PinDeck.probe !== null) PinDeck.probe(c.a as PinBody, c.px, c.pz, c.ny, c.jn)
       } else k = c.a === this.bd || c.b === this.bd ? KNOCK.BALL : KNOCK.PIN
       knock[k] += c.jn
       if (c.jn > knockMax[k]) {

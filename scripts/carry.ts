@@ -2,18 +2,21 @@
  * 全倒率量測：瓶區的物理跟真實數據比一比，以及每一種球實際打起來有多容易全倒。
  *
  * 用法（在專案根目錄）：
- *     pnpm carry                    第 1～4 部分都跑（第 5、6 部分比較久，要另外跑）
+ *     pnpm carry                    第 1～4 部分都跑（第 5～9 部分要另外指名）
  *     pnpm carry pins               只跑第 1 部分（瓶區）
  *     pnpm carry balls              只跑第 2 部分（各球種）
  *     pnpm carry spares             只跑第 3 部分（技術球）
  *     pnpm carry pit                只跑第 4 部分（球坑反彈）
  *     pnpm carry split              只跑第 5 部分（同一排的 split，幾分鐘）
  *     pnpm carry hand               只跑第 6 部分（左右手比較，幾分鐘）
+ *     pnpm carry bowlscore          只跑第 7 部分（跟 USBC Bowlscore 比，兩分鐘左右）
+ *     pnpm carry backend            只跑第 8 部分（瓶撞到地板、擋板、溝槽的比例，十幾秒）
+ *     pnpm carry motion             只跑第 9 部分（球路跟實測比，幾秒）
  *     pnpm carry pins E_PIN=0.6     改 physics.ts 的 DECK 參數試試看（可以好幾個），不用改程式
  *     N=400 pnpm carry pins         每一格多丟幾球（預設 200，越多越準也越慢）
  *     V=7.5 pnpm carry pins         第 1 部分的球速（m/s，預設 6.5）
- *     SEED=50000 pnpm carry pins    第 1 部分換一批種子（每個種子加這個數）：改了隨機變數（*_JITTER）等於重抽一次，要換一批再量一次才分得出是不是運氣
- *     HAND=L pnpm carry balls       用左手丟（第 2、3 部分）：球道、瓶區都左右對稱，全倒率應該跟右手差在誤差內
+ *     SEED=50000 pnpm carry pins    第 1、7 部分換一批種子（每個種子加這個數）：改了隨機變數（*_JITTER）等於重抽一次，要換一批再量一次才分得出是不是運氣
+ *     HAND=L pnpm carry balls       用左手丟（第 2、3、5、8、9 部分）：球道、瓶區都左右對稱，全倒率應該跟右手差在誤差內
  *
  * 1. 瓶區：球直接擺在瓶前、純滾動、固定球速滾進去，掃過「擊中位置 × 進瓶角度」，
  *    跟 USBC 的實測曲線比對。只看瓶子的物理，跟出手誤差、油都無關。
@@ -23,6 +26,9 @@
  * 4. 球坑反彈：照 USBC 認證置瓶機的反彈測試，打到瓶以後，有多少次球瓶掉進球坑又彈回球瓶區。
  * 5. 同一排的 split（8-10、7-9、4-6、7-10）：球直接擺在瓶前面找哪裡解得掉，再找打得到那裡的站位＋方向，含出手誤差丟很多球。
  * 6. 左右手：同一組站位（左手用鏡像的那組）、同樣的種子，各丟很多球比全倒率。
+ * 7. USBC Bowlscore：跟第 1 部分一樣把球擺在瓶前，照 USBC 滾球機的條件（14 mph、純滾動、0°～10°、0～5.5 吋）跟另一份實測比。
+ * 8. 瓶撞到哪裡：照玩家的打法打很多格（含補中），數瓶撞到球瓶區地板、擋板、溝槽的比例，跟 USBC 看影片數的比。
+ * 9. 球路：每種球、每個力道打進口袋的站位＋方向，到瓶的球速、轉速、進瓶角度、轉折點、哪裡開始純滾動，跟實測比。
  *
  * 亂數用固定的種子，程式沒改的話每次跑出來的數字都一樣，改了物理才看得出差別。
  * 用 worker_threads 平行跑；每一格各自有種子，所以結果跟分給哪個 worker 無關。
@@ -32,10 +38,13 @@
 import { availableParallelism } from 'node:os'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { BALL_TYPES, REV_SPEED, ballType, type Hand } from '../src/core/balls'
-import { Ball, DECK, OIL_LEN, SIM_DT, Throw, approach, laneOil, play, type Approach, type GiveUp } from '../src/core/physics'
+import {
+  ALL_PINS, Ball, DECK, KNOCK_MIN, OIL_LEN, PinDeck, SIM_DT, Throw, approach, laneOil, play,
+  type Approach, type GiveUp, type PinBody,
+} from '../src/core/physics'
 import { PyRandom, degrees, radians } from '../src/core/py'
 import { SPARES, SPARE_LIMITS } from '../src/core/spares'
-import { BALL_R, LANE_HW, LANE_LEN, PIN_RMAX, PIT_Z, SPOTS, boardX } from '../src/core/world'
+import { BALL_R, KICK_Z, LANE_HW, LANE_LEN, PIN_RMAX, PIT_Z, SPOTS, WALL_X, boardX } from '../src/core/world'
 
 // ── USBC 的實測（Pin Carry Study, Bowl Expo 2009，"ALL APPROVED PINS" 三張圖，從圖上讀的，誤差約 ±2%）────
 // 橫軸是球離 1 號瓶中線多遠（吋，往 3 號瓶那邊），從 0.5 到 5.5 每 0.25 吋一點。
@@ -56,7 +65,7 @@ const USBC_TEN: Record<number, number[]> = {
   6: [2, 5, 1, 1, 0, 0, 0, 0, 0, 1, 4, 18, 21, 51, 51, 25, 5, 3, 7, 3, 3],
 }
 const ANGLES = [0, 1, 2, 4, 6] // 0°、1° 是直球的範圍，USBC 沒量
-const HAND: Hand = process.env.HAND === 'L' ? 'left' : 'right' // 第 2、3 部分用哪一隻手（worker 也讀得到環境變數）
+const HAND: Hand = process.env.HAND === 'L' ? 'left' : 'right' // 第 2、3、5、8、9 部分用哪一隻手（worker 也讀得到環境變數）
 const MIRROR = HAND === 'left' ? -1 : 1 // 左手：沒有誤差的出手也要把側旋、轉軸傾斜反過來（跟 BallType.throw() 一樣）
 
 // ── 要平行跑的工作 ───────────────────────────────────────────────
@@ -65,6 +74,7 @@ type Task =
   | { kind: 'ball'; key: string; power: number; board: number; aim: number; n: number; seed: number; hand?: Hand }
   | { kind: 'spare'; pins: number[]; key: string; power: number; board: number; aim: number; n: number; seed: number }
   | { kind: 'place'; pins: number[]; target: number; offset: number; angle: number; v: number; n: number; seed: number }
+  | { kind: 'backend'; key: string; power: number; board: number; aim: number; n: number; seed: number }
 
 interface Tally {
   strikes: number // 全倒（技術球：解掉）幾次
@@ -116,11 +126,60 @@ function count(t: ReturnType<typeof tally>, down: readonly boolean[]): void {
   if (left.length === 1 && left[0] === 10) t.ten++
 }
 
+// 第 8 部分：瓶撞到球瓶區的地板、兩側的擋板、平的溝槽，照 USBC 的數法：同一支瓶連續撞同一個地方只算一次，
+// 要先撞過另外兩個地方之一才再算。球坑、緩衝墊不算。比 KNOCK_MIN 輕的不算（跟音效一樣）
+const SURFACES = ['deck', 'kick', 'gutter'] as const
+const surfaceAt = (x: number, z: number, ny: number): number => {
+  if (z >= PIT_Z) return -1
+  const ax = Math.abs(x)
+  if (ny <= 0.7 && ax >= WALL_X - 0.01 && z >= KICK_Z) return 1 // 擋板
+  return ax > LANE_HW ? 2 : 0 // 溝槽、球瓶區的地板
+}
+
+/** 跟 play() 一樣，只是另外數這一球瓶撞到地板、擋板、溝槽各幾次（加到 hits） */
+function playCounting(start: Approach, oil: number, rng: PyRandom, standing: readonly number[], hits: number[]): boolean[] {
+  const last = new Map<PinBody, number>()
+  PinDeck.probe = (pin, x, z, ny, jn) => {
+    if (jn < KNOCK_MIN) return
+    const s = surfaceAt(x, z, ny)
+    if (s < 0 || last.get(pin) === s) return
+    last.set(pin, s)
+    hits[s]++
+  }
+  try {
+    return play(start, oil, rng, standing)!.down
+  } finally {
+    PinDeck.probe = null
+  }
+}
+
 function runTask(task: Task): Tally {
   const rng = new PyRandom(task.seed)
   const t = tally()
   for (let i = 0; i < task.n; i++) {
-    if (task.kind === 'pins') {
+    if (task.kind === 'backend') {
+      // 一格：第一球（跟遊戲裡一樣含出手誤差）；沒全倒的話補一球：直球直接擺在剩下最前面的那支瓶前面，
+      // 從另一邊斜 1.5° 過來（剩在中間的就直直來），打在瓶的中線左右 3 公分以內
+      const hits = [0, 0, 0]
+      const th = ballType(task.key).throw(task.power, rng, REV_SPEED, HAND)
+      const oil = laneOil(rng)
+      const down = playCounting(approach(th.ball(boardX(task.board), radians(task.aim)), oil), oil, rng, ALL_PINS, hits)
+      const left = down.flatMap((d, k) => (d ? [] : [k]))
+      const add = (k: string, v: number): void => void t.map.set(k, (t.map.get(k) ?? 0) + v)
+      SURFACES.forEach((name, k) => add(`${name}1`, hits[k]))
+      if (left.length === 0) t.strikes++
+      else {
+        const target = left.reduce((a, b) => (SPOTS[b][1] < SPOTS[a][1] ? b : a))
+        const px = SPOTS[target][0]
+        const angle = px > 0.01 ? 1.5 : px < -0.01 ? -1.5 : 0
+        const offset = (rng.random() - 0.5) * 0.06
+        const h2 = [0, 0, 0]
+        const down2 = playCounting(aimAt(target, offset, angle, 7.0), OIL_LEN, rng, left, h2)
+        SURFACES.forEach((name, k) => add(`${name}2`, h2[k]))
+        add('spares', 1)
+        if (left.every((p) => down2[p])) add('made', 1)
+      }
+    } else if (task.kind === 'pins') {
       count(t, play(rollIn(task.offset, task.angle, task.v), OIL_LEN, rng)!.down)
     } else if (task.kind === 'place') {
       // 球直接擺在瓶前面（第 4、5 部分）。記在 map 裡：hit 打到瓶、fell 有瓶整支進了球坑的上方、
@@ -617,14 +676,278 @@ async function hand(): Promise<void> {
   console.log(`\n  （${((Date.now() - t0) / 1000).toFixed(1)} 秒）`)
 }
 
+// ── 第 7 部分：USBC Bowlscore ────────────────────────────────────
+// USBC 研究置瓶機時（String Pinsetter Research Report，2020 年 12 月、2021 年 9 月）用自由落下式置瓶機打的對照組：
+// Bowlscore 滾球機照一般玩家的球（出手 17 mph、250 rpm）調成到瓶時 14 mph（6.26 m/s）、550 rpm（= 這個球速的純滾動），
+// 進瓶角度 0°～10° 每 1°、擊中位置 0～5.5 吋每 0.25 吋（23 個），六種認證過的球瓶共 12 輪，每個角度 2760 球。
+// 這是條件寫得最清楚的一份：球速、轉速都有，也量了 0°、1°（遊戲的直球）和 7° 以上。
+// 下面是 2020 年報告的「EXPECTED (FREE-FALL)」：每個角度 230 球裡全倒、9 支、8 支、7 支以下各幾次（12 輪平均）；
+// 全倒的比例跟 2021 年報告的表（例如 0° 1001／2760 = 36.3%）一樣。
+const BOWLSCORE_V = 14 * 0.44704
+const BOWLSCORE_OFFSETS = Array.from({ length: 23 }, (_, i) => i * 0.25)
+const BOWLSCORE: number[][] = [
+  [83.4, 70.0, 54.3, 22.3], // 0°
+  [90.0, 68.8, 47.5, 23.7],
+  [95.3, 70.4, 44.6, 19.7],
+  [111.4, 57.3, 39.8, 21.4],
+  [122.5, 53.7, 31.8, 22.1],
+  [131.6, 44.8, 26.3, 27.3],
+  [135.2, 47.7, 21.8, 25.3],
+  [138.4, 39.9, 16.9, 34.8],
+  [135.2, 41.0, 18.2, 35.7],
+  [117.4, 55.6, 19.6, 37.4],
+  [90.5, 80.0, 32.7, 26.8], // 10°
+]
+
+// 2021 年報告的圖 1～4（自由落下式，六種球瓶合起來的粗線）：0°～10° 合起來，每個擊中位置的全倒、9 支、8 支、7 支以下（%）。
+// 從圖上讀的，誤差約 ±2%；四個加起來每個位置都是 100 左右，全倒的平均 49.6（報告的表是 49.4）。
+// 同一張圖上六種球瓶各自的線，報告寫「每個位置大約差 10%」，從圖上讀有的位置到 20（例如 1.5 吋 56～78）：認證過的球瓶之間就差這麼多，
+// 所以這裡跟 USBC 差個幾個百分點，分不出是物理不對還是剛好像比較難打倒的那幾種球瓶。
+const BOWLSCORE_BY_OFFSET: number[][] = [
+  [3, 4, 10, 25, 39, 55, 68, 76, 77.5, 85, 91, 93.5, 92, 80, 60, 45, 46, 47, 45, 39, 28, 19, 12],
+  [13, 16, 23, 27, 29.5, 27, 23.5, 22, 21.5, 15, 9, 6.5, 7, 16, 25, 35, 41, 43.5, 41, 35, 35, 34, 26],
+  [31.5, 29.5, 30.5, 28.5, 23, 15, 7, 2, 0.5, 0, 0, 0, 1, 3, 9.5, 15, 10.5, 8.5, 12, 17, 23, 25.5, 27],
+  [52.5, 51, 37, 21, 9, 3.5, 1, 0.3, 0, 0, 0, 0, 0.5, 1.5, 4.5, 3.5, 2, 1, 3, 9, 14, 22, 35],
+]
+
+/**
+ * 照 Bowlscore 的條件：每個角度 23 個擊中位置、每個位置 N 球（預設 120，每個角度 2760 球，跟 USBC 一樣多），
+ * 球直接擺在瓶前、純滾動。比全倒、9 支、8 支、7 支以下的比例（%）。
+ */
+async function bowlscore(): Promise<void> {
+  const n = Number(process.env.N ?? 120)
+  const seed0 = Number(process.env.SEED ?? 0)
+  const t0 = Date.now()
+  const tasks: Task[] = []
+  BOWLSCORE.forEach((_, angle) => BOWLSCORE_OFFSETS.forEach((off, o) => {
+    tasks.push({ kind: 'pins', offset: off * INCH, angle, v: BOWLSCORE_V, n, seed: seed0 + 700000 + angle * 100 + o })
+  }))
+  const res = await runAll(tasks)
+  const shots = n * BOWLSCORE_OFFSETS.length
+  console.log(`\n7. USBC Bowlscore：到瓶時 14 mph（${BOWLSCORE_V.toFixed(2)} m/s）、純滾動，擊中位置 0～5.5 吋、每個角度 ${shots} 球（括號是 USBC 自由落下式置瓶機的對照組）\n`)
+  console.log('  角度     全倒           9 支          8 支          7 支以下')
+  const err: number[] = []
+  const errAll: number[] = []
+  BOWLSCORE.forEach((ref, angle) => {
+    const cat = [0, 0, 0, 0]
+    for (let o = 0; o < BOWLSCORE_OFFSETS.length; o++) {
+      const t = res[angle * BOWLSCORE_OFFSETS.length + o]
+      cat[0] += t.strikes
+      for (const [k, c] of t.leaves) cat[Math.min(3, k.split('-').length)] += c
+    }
+    const mine = cat.map((c) => (100 * c) / shots)
+    const usbc = ref.map((c) => (100 * c) / 230)
+    err.push(mine[0] - usbc[0])
+    mine.forEach((m, k) => errAll.push(m - usbc[k]))
+    const cells = mine.map((m, k) => `${pad(m.toFixed(1), 5)} (${pad(usbc[k].toFixed(1), 4)})`)
+    console.log(`  ${pad(`${angle}°`, 3)}   ${cells.join('  ')}`)
+  })
+  const r = (a: number[]): string => Math.sqrt(a.reduce((s, v) => s + v * v, 0) / a.length).toFixed(1)
+  console.log(`\n  全倒率跟 USBC 差多少（RMS，11 個角度）：${r(err)}；0°～6°：${r(err.slice(0, 7))}；四種結果合起來：${r(errAll)}`)
+  console.log(`  平均全倒率：${(err.reduce((s, v) => s + v, 0) / err.length >= 0 ? '高' : '低')} ${Math.abs(err.reduce((s, v) => s + v, 0) / err.length).toFixed(1)} 個百分點`)
+
+  // 每個擊中位置（0°～10° 合起來），跟報告的圖比
+  const nOff = n * BOWLSCORE.length
+  console.log('\n  每個擊中位置（0°～10° 合起來，括號是報告的圖讀出來的）：')
+  console.log('  擊中位置     全倒           9 支          8 支          7 支以下     最常剩下的')
+  const errOff: number[][] = [[], [], [], []]
+  BOWLSCORE_OFFSETS.forEach((off, o) => {
+    const cat = [0, 0, 0, 0]
+    const leaves = new Map<string, number>()
+    BOWLSCORE.forEach((_, angle) => {
+      const t = res[angle * BOWLSCORE_OFFSETS.length + o]
+      cat[0] += t.strikes
+      for (const [k, c] of t.leaves) {
+        cat[Math.min(3, k.split('-').length)] += c
+        leaves.set(k, (leaves.get(k) ?? 0) + c)
+      }
+    })
+    const mine = cat.map((c) => (100 * c) / nOff)
+    mine.forEach((m, k) => errOff[k].push(m - BOWLSCORE_BY_OFFSET[k][o]))
+    const cells = mine.map((m, k) => `${pad(m.toFixed(0), 3)} (${pad(BOWLSCORE_BY_OFFSET[k][o].toFixed(0), 3)})   `)
+    console.log(`  ${off.toFixed(2)}" ${pad((off * 2.54).toFixed(1), 4)}cm  ${cells.join('  ')}  ${topLeaves([...leaves], 3)}`)
+  })
+  console.log(`\n  每個擊中位置跟報告的圖差多少（RMS）：全倒 ${r(errOff[0])}、9 支 ${r(errOff[1])}、8 支 ${r(errOff[2])}、7 支以下 ${r(errOff[3])}`)
+  console.log(`\n  （${((Date.now() - t0) / 1000).toFixed(1)} 秒）`)
+}
+
+// ── 第 8 部分：瓶撞到哪裡 ────────────────────────────────────────
+// USBC 的 Backend/Carry Study（Pin Carry Study, Bowl Expo 2009 的投影片）：三位球員（轉速型、平均型、球速型）在
+// 一般的油（house）和比賽用的油（sport）各打一局（含補中），看影片數瓶撞到球瓶區地板、擋板、平的溝槽各幾次。
+// 同一支瓶連續撞同一個地方只算一次，要先撞過別的地方才再算。六局合計：
+const BACKEND_USBC = [362, 310, 143] // 地板、擋板、溝槽（44.4%、38.0%、17.5%；每局 122～152 次，平均 136）
+const BACKEND_GAMES = 6
+
+/**
+ * 每種球拿第 6 部分那樣的站位＋方向（沒有誤差時打進口袋、進瓶角度最大，力道 0.8），含出手誤差丟 N 格（預設 400）：
+ * 第一球，沒全倒就補一球（見 runTask()）。比地板、擋板、溝槽的比例；每局的次數照每格的次數乘 10 估（沒算第 10 格多的球）。
+ */
+async function backend(): Promise<void> {
+  const t0 = Date.now()
+  const N = Number(process.env.N ?? 400)
+  const CH = 8
+  const power = 0.8
+  const POCKET = 2.5 * INCH
+  type Pick = { key: string; board: number; aim: number; angle: number }
+  const picks: Pick[] = []
+  for (const bt of BALL_TYPES) {
+    let best: Pick | null = null
+    for (let board = 5; board <= 35; board++) {
+      for (let a = -30; a <= 30; a++) {
+        const r = meanPath(bt.key, power, board, a / 10, MIRROR)
+        if (r === null || Math.abs(r[0] - Math.sign(r[1]) * POCKET) > 0.005) continue
+        if (best === null || Math.abs(r[1]) > Math.abs(best.angle)) best = { key: bt.key, board, aim: a / 10, angle: r[1] }
+      }
+    }
+    if (best) picks.push(best)
+  }
+  const tasks: Task[] = []
+  picks.forEach((c, ci) => {
+    for (let k = 0; k < CH; k++) {
+      tasks.push({ kind: 'backend', key: c.key, power, board: c.board, aim: c.aim, n: Math.round(N / CH), seed: 400000 + ci * 100 + k })
+    }
+  })
+  const res = await runAll(tasks)
+  const n = Math.round(N / CH) * CH
+  const sum = (rs: Tally[], k: string): number => rs.reduce((acc, r) => acc + leaf(r, k), 0)
+  const share = (h: number[]): string => {
+    const tot = h.reduce((a, b) => a + b, 0)
+    return h.map((v) => `${pad(((100 * v) / Math.max(1, tot)).toFixed(1), 5)}%`).join('  ')
+  }
+  console.log(`\n8. 瓶撞到哪裡：每種球 ${n} 格（第一球含出手誤差，沒全倒就補一球），數瓶撞到球瓶區地板、擋板、溝槽幾次（USBC 2009）\n`)
+  console.log(`  球種        全倒   補中     每格  每局（估）   地板     擋板     溝槽    第一球的比例             補中那一球的比例`)
+  const all = [0, 0, 0, 0, 0, 0]
+  let frames = 0
+  picks.forEach((c, ci) => {
+    const rs = res.slice(ci * CH, ci * CH + CH)
+    const h1 = SURFACES.map((name) => sum(rs, `${name}1`))
+    const h2 = SURFACES.map((name) => sum(rs, `${name}2`))
+    const h = h1.map((v, k) => v + h2[k])
+    h1.forEach((v, k) => (all[k] += v))
+    h2.forEach((v, k) => (all[3 + k] += v))
+    frames += n
+    const strikes = rs.reduce((acc, r) => acc + r.strikes, 0)
+    const spares = sum(rs, 'spares')
+    const per = h.reduce((a, b) => a + b, 0) / n
+    console.log(`  ${c.key.padEnd(10)}  ${pad(pct(strikes, n), 3)}%  ${pad(pct(sum(rs, 'made'), Math.max(1, spares)), 3)}%   ${pad(per.toFixed(1), 5)}   ${pad((per * 10).toFixed(0), 6)}     ${share(h)}   ${share(h1)}   ${share(h2)}`)
+  })
+  const h = [all[0] + all[3], all[1] + all[4], all[2] + all[5]]
+  const per = h.reduce((a, b) => a + b, 0) / frames
+  console.log(`  合起來                     ${pad(per.toFixed(1), 5)}   ${pad((per * 10).toFixed(0), 6)}     ${share(h)}   ${share(all.slice(0, 3))}   ${share(all.slice(3))}`)
+  const usbc = BACKEND_USBC.reduce((a, b) => a + b, 0) / BACKEND_GAMES
+  console.log(`  USBC（六局）                        ${pad(usbc.toFixed(0), 6)}     ${share(BACKEND_USBC)}`)
+  console.log(`\n  （${((Date.now() - t0) / 1000).toFixed(1)} 秒）`)
+}
+
+// ── 第 9 部分：球路 ──────────────────────────────────────────────
+// 球在球道上的那一段（從 Python 版一對一移植的）跟實測比。能找到、條件寫清楚的數字：
+// - USBC Bowlscore（String Pinsetter Research Report 2020）：一般玩家出手大約 17 mph、250 rpm，到瓶時 14 mph、
+//   轉速因為摩擦變成 550 rpm 左右（= 純滾動）
+// - Specto（職業比賽用的球路追蹤系統）：球從出手到瓶會少 3～4 mph；職業選手出手 17.5～21 mph；
+//   進瓶角度量 52～55 呎那一段的方向，打到瓶的位置量 59.5 呎，全倒最多的是第 16.5～17.5 片板
+// - USBC（同一份報告）：平均 180～200 分的聯盟球員進瓶角度 3～4°，頂尖職業 5～7°，最多量過 10°
+// - USBC Ball Motion Study（ASQ 的論文）：「一般的進階球員」17 mph、275 rpm、側旋 55°、轉軸傾斜 13°
+const FT = 0.3048
+const MPH = 0.44704
+const RPM = 30 / Math.PI // rad/s → rpm
+
+interface Path {
+  x: number // 到 1 號瓶（Z_AIM）時的位置
+  angle: number // 那時的方向（往左為正，跟 meanPath() 一樣）
+  v0: number // 出手的球速、轉速
+  rev0: number
+  v: number // 到瓶時的球速、轉速
+  rev: number
+  entry: number // Specto 的進瓶角度：52～55 呎那一段的方向（往左為正）
+  board: number // 59.5 呎時在第幾片板（照慣用手數）
+  bp: [number, number] | null // 轉折點：往外走變成往內走的地方（第幾片板、幾呎）；一直往內走的是 null
+  roll: number | null // 開始純滾動的地方（呎）；到瓶還在打滑的是 null
+}
+
+const toBoard = (x: number, m: number): number => (LANE_HW - m * x) / (2 * LANE_HW / 39) + 0.5
+
+/** 沒有誤差、油長正好 OIL_LEN 時的球路（跟 meanPath() 一樣的出手），記下跟實測比的數字。 */
+function trace(key: string, power: number, board: number, aim: number, m = MIRROR): Path | null {
+  const bt = ballType(key)
+  const th = new Throw(bt.speedAt(power), mid(bt.rev) * bt.revScale(power), m * radians(mid(bt.axis)), m * radians(mid(bt.tilt)), mid(bt.loft))
+  const ball = th.ball(boardX(board), radians(aim))
+  const v0 = Math.hypot(ball.vx, ball.vz)
+  const rev0 = Math.hypot(ball.wx, ball.wy, ball.wz)
+  let prev = ball.vx
+  let bp: [number, number] | null = null
+  let roll: number | null = null
+  let p52: [number, number] | null = null
+  let p55: [number, number] | null = null
+  let x595: number | null = null
+  while (ball.z < Z_AIM) {
+    ball.step(SIM_DT, OIL_LEN, false)
+    if (ball.gutter || ball.vz < 1) return null
+    if (bp === null && prev !== 0 && Math.sign(ball.vx) !== Math.sign(prev)) bp = [toBoard(ball.x, m), ball.z / FT]
+    prev = ball.vx
+    const slip = Math.hypot(ball.vx + BALL_R * ball.wz, ball.vz - BALL_R * ball.wx)
+    if (slip > 0.02) roll = null
+    else if (roll === null) roll = ball.z / FT
+    if (p52 === null && ball.z >= 52 * FT) p52 = [ball.z, ball.x]
+    if (p55 === null && ball.z >= 55 * FT) p55 = [ball.z, ball.x]
+    if (x595 === null && ball.z >= 59.5 * FT) x595 = ball.x
+  }
+  if (p52 === null || p55 === null || x595 === null) return null
+  return {
+    x: ball.x, angle: -degrees(Math.atan2(ball.vx, ball.vz)), v0, rev0,
+    v: Math.hypot(ball.vx, ball.vz), rev: Math.hypot(ball.wx, ball.wy, ball.wz),
+    entry: -degrees(Math.atan2(p55[1] - p52[1], p55[0] - p52[0])), board: toBoard(x595, m), bp, roll,
+  }
+}
+
+/**
+ * 每種球、每個力道：找出沒有誤差時打進口袋（離 1 號瓶中線 2.5 吋、±0.2 吋）的所有站位＋方向，
+ * 寫進瓶角度的範圍，和進瓶角度最大的那組的球路。幾秒就跑完（不用 worker）。
+ */
+function motion(): void {
+  const t0 = Date.now()
+  const POWERS = [0.5, 0.6, 0.8, 1.0]
+  const POCKET = 2.5 * INCH
+  console.log(`\n9. 球路：沒有誤差、油長 ${OIL_LEN} 公尺（${(OIL_LEN / FT).toFixed(1)} 呎）時，打進口袋的站位＋方向（${HAND === 'left' ? '左' : '右'}手）\n`)
+  console.log('                  出手            到瓶（進瓶角度最大的那組）                                   打進口袋的組合')
+  console.log('  球種       力道  mph   rpm      mph  少了   rpm   進瓶   52～55 呎  59.5 呎  轉折點          純滾動     幾組  進瓶角度')
+  for (const bt of BALL_TYPES) {
+    for (const power of POWERS) {
+      const hits: { board: number; aim: number; p: Path }[] = []
+      for (let board = 5; board <= 35; board++) {
+        for (let a = -30; a <= 30; a++) {
+          const p = trace(bt.key, power, board, a / 10)
+          if (p === null || Math.abs(p.x - Math.sign(p.angle) * POCKET) > 0.005) continue
+          hits.push({ board, aim: a / 10, p })
+        }
+      }
+      const head = `  ${bt.key.padEnd(10)} ${power.toFixed(1)}`
+      if (hits.length === 0) {
+        console.log(`${head}  （打不進口袋）`)
+        continue
+      }
+      const best = hits.reduce((a, b) => (Math.abs(b.p.angle) > Math.abs(a.p.angle) ? b : a)).p
+      const angles = hits.map((h) => Math.abs(h.p.angle))
+      const bp = best.bp ? `第 ${pad(best.bp[0].toFixed(1), 4)} 片 ${pad(best.bp[1].toFixed(0), 2)} 呎` : '（一直往內）   '
+      const roll = best.roll === null ? '到瓶還在滑' : `${pad(best.roll.toFixed(0), 2)} 呎      `
+      console.log(`${head}  ${pad((best.v0 / MPH).toFixed(1), 4)}  ${pad((best.rev0 * RPM).toFixed(0), 4)}     `
+        + `${pad((best.v / MPH).toFixed(1), 4)}  ${pad(((best.v0 - best.v) / MPH).toFixed(1), 3)}  ${pad((best.rev * RPM).toFixed(0), 4)}  `
+        + `${pad(Math.abs(best.angle).toFixed(1), 4)}°  ${pad(Math.abs(best.entry).toFixed(1), 6)}°   第 ${pad(best.board.toFixed(1), 4)} 片  ${bp}  ${roll}  `
+        + `${pad(hits.length, 3)}  ${Math.min(...angles).toFixed(1)}～${Math.max(...angles).toFixed(1)}°`)
+    }
+  }
+  console.log('\n  實測：出手 17 mph、250 rpm 的一般玩家到瓶 14 mph（少 3 mph）、純滾動 550 rpm（USBC Bowlscore）；球會少 3～4 mph（Specto）')
+  console.log('        進瓶角度：聯盟球員（平均 180～200）3～4°、頂尖職業 5～7°、最多 10°（USBC）；全倒最多打在第 16.5～17.5 片（Specto）')
+  console.log(`\n  （${((Date.now() - t0) / 1000).toFixed(1)} 秒）`)
+}
+
 // ── 進入點 ───────────────────────────────────────────────────────
 if (isMainThread) {
   const args = process.argv.slice(2)
-  const part = ['pins', 'balls', 'spares', 'pit', 'split', 'hand'].includes(args[0]) ? args.shift() : undefined
+  const part = ['pins', 'balls', 'spares', 'pit', 'split', 'hand', 'bowlscore', 'backend', 'motion'].includes(args[0]) ? args.shift() : undefined
   for (const kv of args) {
     const m = /^([A-Z_]+)=(-?[0-9.]+(?:e-?[0-9]+)?)$/.exec(kv)
     if (!m || !(m[1] in DECK)) {
-      console.error(`用法：pnpm carry [pins|balls|spares|pit|split|hand] [參數=值 ...]\n可以改的參數：${Object.keys(DECK).join(' ')}`)
+      console.error(`用法：pnpm carry [pins|balls|spares|pit|split|hand|bowlscore|backend|motion] [參數=值 ...]\n可以改的參數：${Object.keys(DECK).join(' ')}`)
       process.exit(1)
     }
     overrides[m[1]] = Number(m[2])
@@ -636,6 +959,9 @@ if (isMainThread) {
   if (part === undefined || part === 'pit') await pit()
   if (part === 'split') await split()
   if (part === 'hand') await hand()
+  if (part === 'bowlscore') await bowlscore()
+  if (part === 'backend') await backend()
+  if (part === 'motion') motion()
 } else {
   overrides = workerData as Overrides
   applyOverrides(overrides)
