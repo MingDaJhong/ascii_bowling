@@ -45,3 +45,4 @@ ASCII 保齡球的網頁版：把 `../ASCII_animation`（Python 終端機版）�
 - 註解、文件、介面文字用繁體中文，口吻跟現有的一樣（白話、說明為什麼）
 - 部署：推到 `main` 由 `.github/workflows/deploy.yml` 自動發佈；`vite.config.ts` 的 `base: './'` 不要改成絕對路徑
 - 之後的計畫寫在 README 的「之後的計畫」，做之前先看那裡（Three.js 已經決定不做）；顏色、光暈、字型校正、CRT 濾鏡的做法在 README 的「畫面效果」
+- README 只寫現在的樣子（怎麼做、為什麼、現在量到多少）；改了以後，改之前的數字、試過但沒採用的做法、研究的過程寫進 `docs/history.md`（開發記錄，照 README 的段落排），不要堆在 README。做完一項計畫，從 README 的「之後的計畫」拿掉，加到開發記錄的「做過的事」
