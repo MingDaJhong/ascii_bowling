@@ -373,6 +373,7 @@ export class GpuScene {
       np++
     }
     gl.uniform1i(U('u_npin'), np)
+    gl.uniform1i(U('u_exactPins'), view.exactPins ? 1 : 0)
     gl.uniform4fv(U('u_pinFoot'), this.footBuf)
     gl.uniform4fv(U('u_pinAxis'), this.axisBuf)
     gl.uniform4iv(U('u_pinBox'), this.boxBuf)

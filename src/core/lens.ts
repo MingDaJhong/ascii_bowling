@@ -94,10 +94,18 @@ function laneRight(fr: Frame, j: number, cam: Vec3): number {
 /**
  * 小窗要畫多大、放大幾倍、放在哪裡；area 是沒被 HTML 擋住、可以放的範圍。從 LENS_ZOOM 開始往下試，
  * 找最大放得下的倍率；放不到 LENS_MIN_ZOOM 就回傳 null（不畫）。boards 是站位能移動的範圍（Game.limits；技術球比較寬）。
+ * area 超出畫面的部分不算：密度高、格數到上限時，畫面比畫面區小、四周留黑邊，HTML 的字（例如「選單」）在畫面外面，
+ * 照字量出來的範圍會超出畫面（上緣是負的），小窗放上去上面一截就被切掉了
  */
 export function pinInset(
   fr: Frame, cam: Vec3, area: LensArea, place: LensPlace, boards: readonly [number, number] = BOARD_RANGE,
 ): Inset | null {
+  area = {
+    left: Math.max(0, area.left),
+    right: Math.min(fr.W, area.right),
+    top: Math.max(0, area.top),
+    bottom: Math.min(fr.H, area.bottom),
+  }
   const [xLo, xHi] = camRange(boards)
   const mid: Vec3 = [(xLo + xHi) / 2, cam[1], cam[2]]
   const ref = deckBox(fr, mid)

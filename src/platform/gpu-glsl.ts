@@ -2,8 +2,8 @@
  * ASCII 70 階的 shader（platform/gpu-scene.ts 用）。
  *
  *   FIELD_FRAG  每個取樣點（每格 2 × 4 個）打一條光線：背景（球道、溝槽、擋板、遮板、球坑）、地上的記號和影子、
- *               打蠟球道上的倒影、球和球瓶。是 core/render.ts 的 drawBackground()、drawFloor()、ballHitter()、pinHitter()
- *               一行一行搬過來的，公式、常數都一樣（常數直接從 core 讀進來）：改 render.ts 的公式要一起改這裡，
+ *               打蠟球道上的倒影、球和球瓶。是 core/render.ts 的 drawBackground()、drawFloor()、ballHitter()、pinHitter()、
+ *               pinHitterExact()（View.exactPins）一行一行搬過來的，公式、常數都一樣（常數直接從 core 讀進來）：改 render.ts 的公式要一起改這裡，
  *               改完用 ?debug 按 K 跟 CPU 版逐格比（見 GpuScene.compare()）
  *   CELL_FRAG   每一格：8 個取樣點 → 平均亮度、要不要用形狀挑字 → 挑字（core/hifi.ts 的表）、上色、發多少光；
  *               疊上去的字（大字、箭頭的 ^、望遠小窗的框）照字面畫
@@ -18,8 +18,8 @@ import {
   ARROW_LEN, ARROW_STAGGER, ARROW_TIP, CAM_PITCH, GLOSS, GRAIN, GUIDE_LINE, MAT, OIL_LINE, REFLECT, SEAMS, SHEEN, SWIRL, TRACK_DZ,
 } from '../core/render'
 import {
-  BALL_R, BOARD_W, DECK_Z, GUTTER_W, KICK_H, KICK_Z, LANE_HW, LANE_LEN, L_BALL, L_PIN, MASK_Y, MASK_Z, PIN_H, PIN_N, PIN_RAD,
-  PIN_SLOPE, PIN_STRIPE, PIT_Y, SPOTS, WALL_X, hash01,
+  BALL_R, BOARD_W, DECK_Z, GUTTER_W, KICK_H, KICK_Z, LANE_HW, LANE_LEN, L_BALL, L_PIN, MASK_Y, MASK_Z, PIN_H, PIN_N, PIN_PROFILE,
+  PIN_RAD, PIN_RMAX, PIN_SLOPE, PIN_STRIPE, PIN_VSLOPE, PIT_Y, SPOTS, WALL_X, hash01,
 } from '../core/world'
 import { GLOW } from './screen'
 
@@ -99,6 +99,11 @@ const float PIN_H = ${f(PIN_H)};
 const int PIN_N = ${PIN_N};
 const float PIN_RAD[${PIN_N}] = ${arr(PIN_RAD)};
 const float PIN_SLOPE[${PIN_N}] = ${arr(PIN_SLOPE)};
+const float PIN_RMAX = ${f(PIN_RMAX)};
+const int PIN_NP = ${PIN_PROFILE.length}; // 剖面有幾個點（pinHitterExact()）
+const float PIN_PH[${PIN_PROFILE.length}] = ${arr(PIN_PROFILE.map(([h]) => h))};
+const float PIN_PR[${PIN_PROFILE.length}] = ${arr(PIN_PROFILE.map(([, r]) => r))};
+const float PIN_VS[${PIN_PROFILE.length}] = ${arr(PIN_VSLOPE)};
 const float STRIPE0 = ${f(PIN_STRIPE[0])};
 const float STRIPE1 = ${f(PIN_STRIPE[1])};
 const vec3 L_BALL = vec3(${L_BALL.map(f).join(', ')});
@@ -141,6 +146,7 @@ uniform ivec4 u_ballBox;  // 畫面上的範圍（格）：i0, i1, j0, j1
 uniform ivec4 u_ballBoxM; // 倒影的範圍
 // 球瓶
 uniform int u_npin;
+uniform bool u_exactPins; // 照真的旋轉體畫（View.exactPins，pinHitterExact()）
 uniform vec4 u_pinFoot[${MAX_PINS}]; // 瓶底、w = 站在地上（瓶底附近比較暗）
 uniform vec4 u_pinAxis[${MAX_PINS}]; // 瓶身方向、w = 要畫倒影
 uniform ivec4 u_pinBox[${MAX_PINS}];
@@ -416,7 +422,121 @@ float ballHit(vec3 d, bool mirror, out float hv, out float hs) {
   return t;
 }
 
-// ── 球瓶（pinHitter()）：繞著中心軸的旋轉體 ─────────────────────────
+// ── 球瓶（pinHitter()、pinHitterExact()）：繞著中心軸的旋轉體 ─────────────
+// 表面一點的亮度（pinShade()）
+float pinShade(vec3 d, vec3 n, float hh, bool mirror, bool grounded, out int hm) {
+  if (mirror) {
+    n.y = -n.y;
+    d.y = -d.y;
+  }
+  float lam = max(0.0, dot(n, L_PIN));
+  vec3 hv3 = normalize(L_PIN - d);
+  float v = 0.08 + 0.8 * lam + 0.45 * pow(max(0.0, dot(n, hv3)), 25.0);
+  float rim = 1.0 + dot(d, n); // 白色亮面塑膠：輪廓附近映出周圍的燈光
+  v += 0.18 * rim * rim * rim * rim;
+  bool stripe = STRIPE0 < hh && hh < STRIPE1;
+  if (stripe) v *= 0.45;
+  if (grounded && hh < 0.05) v *= 0.55 + 0.45 * hh / 0.05;
+  hm = stripe ? M_STRIPE : M_PIN;
+  return v;
+}
+
+// pinHitterExact()：瓶身的每一截圓錐直接解方程式，從視線上離中心軸最近的地方開始量（32 位元也算得準）
+float pinHitExact(vec3 d, vec3 w, vec3 u, bool mirror, bool grounded, out float hv, out int hm) {
+  float e = dot(u, w);
+  float b = dot(d, u);
+  float dd = dot(d, w);
+  float a2 = 1.0 - b * b;
+  float to = a2 > 1e-4 ? (e * b - dd) / a2 : (abs(b) > 1e-9 ? (PIN_H / 2.0 - e) / b : -dd);
+  vec3 p = w + to * d;
+  float ho = dot(p, u);
+  vec3 q = p - ho * u;
+  vec3 vv = d - b * u;
+  float a0 = dot(q, q);
+  float a1 = dot(q, vv);
+  float r2max = PIN_RMAX * PIN_RMAX;
+  float hLo = -1e9;
+  float hHi = 1e9;
+  if (a2 > 1e-9) {
+    float disc = a1 * a1 - a2 * (a0 - r2max);
+    if (disc < 0.0) return -1.0;
+    float sq = sqrt(disc);
+    float h0 = ho + b * ((-a1 - sq) / a2);
+    float h1 = ho + b * ((-a1 + sq) / a2);
+    hLo = min(h0, h1);
+    hHi = max(h0, h1);
+  } else if (a0 >= r2max) return -1.0;
+  float best = 1e30;
+  int seg = -2;
+  for (int k = 0; k < PIN_NP - 1; k++) {
+    float g0 = PIN_PH[k];
+    float g1 = PIN_PH[k + 1];
+    if (g1 < hLo || g0 > hHi) continue;
+    float r0 = PIN_PR[k];
+    float sl = (PIN_PR[k + 1] - r0) / (g1 - g0);
+    float c0 = r0 + sl * (ho - g0);
+    float c1 = sl * b;
+    float qa = a2 - c1 * c1;
+    float qb = a1 - c0 * c1;
+    float qc = a0 - c0 * c0;
+    float t1;
+    float t2;
+    if (abs(qa) < 1e-12) {
+      if (abs(qb) < 1e-12) continue;
+      t1 = -qc / (2.0 * qb);
+      t2 = t1;
+    } else {
+      float disc = qb * qb - qa * qc;
+      if (disc < 0.0) continue;
+      float sq = sqrt(disc);
+      t1 = (-qb - sq) / qa;
+      t2 = (-qb + sq) / qa;
+      if (t1 > t2) {
+        float tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+    }
+    for (int r = 0; r < 2; r++) {
+      float tau = r == 0 ? t1 : t2;
+      float t = to + tau;
+      if (t <= 0.0 || t >= best) continue;
+      float h = ho + b * tau;
+      if (h < g0 || h > g1) continue;
+      best = t;
+      seg = k;
+      break;
+    }
+  }
+  // 平的瓶底
+  if (abs(b) > 1e-9) {
+    float tau = -ho / b;
+    float t = to + tau;
+    if (t > 0.0 && t < best && a2 * tau * tau + 2.0 * a1 * tau + a0 <= PIN_PR[0] * PIN_PR[0]) {
+      best = t;
+      seg = -1;
+    }
+  }
+  if (seg == -2) return -1.0;
+  float tau = best - to;
+  float hh = ho + b * tau;
+  vec3 n;
+  if (seg < 0) {
+    n = -u;
+  } else {
+    vec3 rr = q + tau * vv;
+    float rl = length(rr);
+    if (rl == 0.0) rl = 1.0;
+    float g0 = PIN_PH[seg];
+    float g1 = PIN_PH[seg + 1];
+    float fr = clamp((hh - g0) / (g1 - g0), 0.0, 1.0);
+    float sl = PIN_VS[seg] + (PIN_VS[seg + 1] - PIN_VS[seg]) * fr;
+    n = normalize(rr / rl - u * sl);
+  }
+  hv = pinShade(d, n, hh, mirror, grounded, hm);
+  return best;
+}
+
 float pinHit(vec3 d, int k, bool mirror, out float hv, out int hm) {
   vec4 F = u_pinFoot[k];
   vec4 A = u_pinAxis[k];
@@ -428,6 +548,7 @@ float pinHit(vec3 d, int k, bool mirror, out float hv, out int hm) {
     u.y = -u.y;
   }
   vec3 w = u_cam - foot;
+  if (u_exactPins) return pinHitExact(d, w, u, mirror, grounded, hv, hm);
   float e = dot(u, w);
   float b = dot(d, u);
   float dd = dot(d, w);
@@ -448,20 +569,7 @@ float pinHit(vec3 d, int k, bool mirror, out float hv, out int hm) {
   float rl = length(rr);
   if (rl == 0.0) rl = 1.0;
   vec3 n = normalize(rr / rl - u * PIN_SLOPE[ki]);
-  if (mirror) {
-    n.y = -n.y;
-    d.y = -d.y;
-  }
-  float lam = max(0.0, dot(n, L_PIN));
-  vec3 hv3 = normalize(L_PIN - d);
-  float v = 0.08 + 0.8 * lam + 0.45 * pow(max(0.0, dot(n, hv3)), 25.0);
-  float rim = 1.0 + dot(d, n); // 白色亮面塑膠：輪廓附近映出周圍的燈光
-  v += 0.18 * rim * rim * rim * rim;
-  bool stripe = STRIPE0 < hh && hh < STRIPE1;
-  if (stripe) v *= 0.45;
-  if (grounded && hh < 0.05) v *= 0.55 + 0.45 * hh / 0.05;
-  hv = v;
-  hm = stripe ? M_STRIPE : M_PIN;
+  hv = pinShade(d, n, hh, mirror, grounded, hm);
   return t;
 }
 

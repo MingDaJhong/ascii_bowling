@@ -61,6 +61,18 @@ for (let i = 0; i < PIN_N; i++) {
 }
 export const PIN_RMAX = Math.max(...PIN_PROFILE.map(([, r]) => r))
 
+/**
+ * 網頁版照真的旋轉體畫球瓶用（render.ts 的 pinHitterExact()）：每個剖面點上瓶身的斜率（半徑對高度）。
+ * 剖面是 16 個點連成的折線，每一段的斜率不一樣，直接拿來算法向量的話瓶身會一段一段地明暗不同；
+ * 改成在兩個點之間內插斜率，瓶身就是平滑的。點上取前後兩段的平均，頭尾就用那一段的
+ */
+export const PIN_VSLOPE: readonly number[] = PIN_PROFILE.map((_, k) => {
+  const seg = (i: number): number => (PIN_PROFILE[i + 1][1] - PIN_PROFILE[i][1]) / (PIN_PROFILE[i + 1][0] - PIN_PROFILE[i][0])
+  if (k === 0) return seg(0)
+  if (k === PIN_PROFILE.length - 1) return seg(k - 1)
+  return (seg(k - 1) + seg(k)) / 2
+})
+
 /** 十支球瓶的位置 (x, z)（從投球者看：x 往右、z 往前），第 i 個就是 i+1 號瓶 */
 export const SPOTS: readonly [number, number][] = (
   [[0, 0], [-0.5, 1], [0.5, 1], [-1, 2], [0, 2], [1, 2], [-1.5, 3], [-0.5, 3], [0.5, 3], [1.5, 3]] as const

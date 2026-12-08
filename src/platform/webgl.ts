@@ -17,6 +17,7 @@
  * - 螢幕弧度照畫面大小調（crtCurve()）：弧度是照畫面的比例彎的，手機上同樣的比例看起來彎太多、像變形，
  *   直式畫面上下兩邊尤其明顯，所以小螢幕彎得少一點
  * - 掃描線對齊字元的列（每一列字固定幾條），才不會跟字的列互相干擾出條紋
+ * - 彎曲時在線性亮度裡內插（CRT 裡的 fetchLinear()）：直接平均 sRGB 的值，字密的時候畫面會變暗、出現一圈一圈的花紋
  * - 沒有做螢光點（RGB 直條）：字的筆畫只有一兩個像素寬，每一筆會整個變成紅、綠或藍，看起來像彩色雜訊；
  *   色差也只偏不到一個像素，偏多了細細的字會分成紅藍兩條
  * - 沒有 WebGL2、或瀏覽器只能用軟體算圖（failIfMajorPerformanceCaveat）就回到 Canvas 2D（沒有 CRT 濾鏡）；
@@ -26,7 +27,6 @@
  * drawHiTex() 直接拿來畫第 1 步（HIFI），連每格的資料都不用上傳；第 2 步 CRT 一樣。
  */
 import type { Grid } from '../core/render'
-import { FrameWatch } from './calibrate'
 import { GpuScene } from './gpu-scene'
 import { ATLAS_COLS, type HiAtlas } from './hifi-atlas'
 import type { AsciiScreen, Look } from './screen'
@@ -123,6 +123,23 @@ const float GAIN = 1.15;     // 掃描線、暗角讓整體變暗，補回來
 
 float hash(float n) { return fract(sin(n) * 43758.5453); }
 
+// 讀貼圖上 uv 那一點：在線性亮度裡做雙線性內插（自己讀四個像素，不用 texture()）。
+// 螢幕弧度讓取樣點落在像素和像素中間，texture() 是直接把 sRGB 的值平均：一個像素寬的白線
+// 落在正中間的話變成兩個 50% 的像素，看起來的光只剩 43%。偏多少跟著弧度慢慢變，所以畫面
+// 一圈一圈地忽明忽暗（花紋），字越密（筆畫都是一兩個像素）越暗、花紋越多。換成線性亮度就不會
+vec3 lin(vec3 c) { return pow(c, vec3(2.2)); }
+vec3 fetchLinear(vec2 uv) {
+  ivec2 hi = textureSize(u_tex, 0) - 1;
+  vec2 t = uv / u_texel - 0.5;
+  ivec2 p = ivec2(floor(t));
+  vec2 f = t - floor(t);
+  vec3 a = lin(texelFetch(u_tex, clamp(p, ivec2(0), hi), 0).rgb);
+  vec3 b = lin(texelFetch(u_tex, clamp(p + ivec2(1, 0), ivec2(0), hi), 0).rgb);
+  vec3 c = lin(texelFetch(u_tex, clamp(p + ivec2(0, 1), ivec2(0), hi), 0).rgb);
+  vec3 d = lin(texelFetch(u_tex, clamp(p + ivec2(1, 1), ivec2(0), hi), 0).rgb);
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
 void main() {
   // 弧度：越外圍往外推越多；除以 (1 + u_curve) 讓四邊的中點剛好在邊上，只有四個角被切圓
   vec2 c = v_uv * 2.0 - 1.0;
@@ -136,7 +153,8 @@ void main() {
   }
   // 色差：紅、藍往外、往內各偏一點，越靠邊越明顯
   vec2 ab = c * ABERR * u_texel;
-  vec3 col = vec3(texture(u_tex, uv + ab).r, texture(u_tex, uv).g, texture(u_tex, uv - ab).b);
+  vec3 col = vec3(fetchLinear(uv + ab).r, fetchLinear(uv).g, fetchLinear(uv - ab).b);
+  col = pow(col, vec3(1.0 / 2.2)); // 回到 sRGB，下面的掃描線、暗角跟以前一樣照 sRGB 的值算
   // 掃描線（跟著螢幕弧度彎）；亮的地方電子束比較粗，掃描線比較淡
   float s = 0.5 + 0.5 * cos(6.2831853 * uv.y * u_lines);
   float lum = max(col.r, max(col.g, col.b));
@@ -200,8 +218,6 @@ export class WebGLScreen {
   private maxTex = 0
   private lost = false
   private start = performance.now()
-  private watch = new FrameWatch(120)
-  private last = 0
   private motion = matchMedia('(prefers-reduced-motion: reduce)')
 
   private constructor(canvas: HTMLCanvasElement, gl: WebGL2RenderingContext) {
@@ -464,11 +480,7 @@ export class WebGLScreen {
 
     // 畫面沒變、也沒開 CRT（CRT 會閃爍、捲動，每一格都要畫）：上一格還留在畫面上，什麼都不用畫。
     // 沒有呼叫任何畫圖指令的話，瀏覽器就繼續顯示上一次畫好的畫面（preserveDrawingBuffer 是 false 也一樣）
-    if (same && !crt && this.shownCrt === false && !resized) {
-      this.last = 0
-      this.watch.clear()
-      return true
-    }
+    if (same && !crt && this.shownCrt === false && !resized) return true
     // 開著 CRT、畫面沒變的話，第 1 步上一格畫好的貼圖還在，只要重畫第 2 步（閃爍、捲動）
     const fboReady = crt && same && this.shownCrt === true && sw === this.fboW && sh === this.fboH
     this.shownCrt = crt
@@ -495,7 +507,6 @@ export class WebGLScreen {
     }
 
     // 第 2 步：CRT 濾鏡
-    const now = performance.now()
     if (crt) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.viewport(0, 0, ow, oh)
@@ -508,28 +519,16 @@ export class WebGLScreen {
       gl.uniform2f(c.u.u_out, ow, oh)
       // 每列字幾條掃描線：大約每 3 個輸出像素一條，至少 2 條
       gl.uniform1f(c.u.u_lines, H * Math.max(2, Math.round(oh / H / 3)))
-      gl.uniform1f(c.u.u_time, (now - this.start) / 1000)
+      gl.uniform1f(c.u.u_time, (performance.now() - this.start) / 1000)
       gl.uniform1f(c.u.u_motion, this.motion.matches ? 0 : 1)
       gl.uniform1f(c.u.u_curve, crtCurve(Math.min(sw, sh) / dpr))
       gl.drawArrays(gl.TRIANGLES, 0, 3)
-      if (this.last > 0) this.watch.push(now - this.last)
-      this.last = now
-    } else {
-      this.last = 0 // 只量開著 CRT 的時候
-      this.watch.clear()
     }
     return true
   }
 
-  /** 開著 CRT 的時候，最近幾秒是不是一直很卡（中位數一格超過 40 ms，不到 25 fps） */
-  get slow(): boolean {
-    return this.watch.median() > 40
-  }
-
-  /** 換畫面：之前量的時間不算；畫布搬到新的畫面區，下一格一定要畫 */
-  resetWatch(): void {
-    this.watch.clear()
-    this.last = 0
+  /** 換畫面：畫布搬到新的畫面區，下一格一定要畫 */
+  moved(): void {
     this.shownCrt = null
   }
 }

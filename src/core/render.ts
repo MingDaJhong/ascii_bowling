@@ -16,13 +16,15 @@
  * - putArrows()：瞄準時在球道的箭頭上疊一個 ^（手機的格子粗，箭頭常常看不到）；跟 putBanner() 一樣是畫好之後疊上去的
  * - Frame 多了 lens（望遠小窗用，lensFrame()）：焦距可以另外指定、畫面的中心可以偏移；不傳就跟 Python 版一樣。
  *   小窗畫好後用 putInset() 加框蓋進主畫面
+ * - View 多了 exactPins：球瓶照真的旋轉體畫（pinHitterExact()）。Python 版（pinHitter()）只看視線離中心軸最近的
+ *   那一點的粗細，倒下的瓶朝著鏡頭時輪廓會少一大塊；不給就跟 Python 版一樣
  */
 import type { Hole } from './balls'
 import type { Mat3, Pose } from './physics'
 import { degrees, pySum, radians } from './py'
 import {
   BALL_R, BOARD_W, DECK_Z, GUTTER_W, KICK_H, KICK_Z, L_BALL, L_PIN, LANE_HW, LANE_LEN,
-  MASK_Y, MASK_Z, PIN_H, PIN_N, PIN_RAD, PIN_RMAX, PIN_SLOPE, PIN_STRIPE, PIT_LEN, PIT_Y, PY_PIT_Z,
+  MASK_Y, MASK_Z, PIN_H, PIN_N, PIN_PROFILE, PIN_RAD, PIN_RMAX, PIN_SLOPE, PIN_STRIPE, PIN_VSLOPE, PIT_LEN, PIT_Y, PY_PIT_Z,
   SPOTS, WALL_X, hash01, normalize, type Vec3,
 } from './world'
 
@@ -132,6 +134,8 @@ export class Grid {
  *   guide (起點 x, 起點 z, 斜率 dx/dz, 長度)：地上的瞄準線，null 就不畫
  *   pit   球瓶區後緣的 z（再往後是球坑，PIT_LEN 之後是緩衝墊）。網頁版才有：不給就是 Python 版的尺寸 PY_PIT_Z，
  *         遊戲的畫面都給真的尺寸 PIT_Z（Game、Replay、SlowMo 的 view()）；跟 Python 版比對的測試不給
+ *   exactPins  球瓶照真的旋轉體畫（pinHitterExact()）。網頁版才有：不給就是 Python 版的近似（pinHitter()），
+ *         遊戲的畫面都給 true（跟 pit 一樣在 view() 裡）；跟 Python 版比對的測試不給
  */
 export interface View {
   cam: Vec3
@@ -142,6 +146,7 @@ export interface View {
   oil?: readonly [number, readonly number[]] | null
   guide?: readonly [number, number, number, number] | null
   pit?: number
+  exactPins?: boolean
 }
 
 export function smooth01(x: number): number {
@@ -663,7 +668,36 @@ function ballHitter(cam: Vec3, center: Vec3, rots: readonly Mat3[], holesBody: r
   return { p0: c, p1: c, rad: BALL_R, hit }
 }
 
-/** 把瓶身當成繞著中心軸的旋轉體：找出視線跟中心軸最接近的地方，看那個高度的瓶身夠不夠粗。 */
+/**
+ * 球瓶表面一點的亮度（放進 HIT）：d 是視線、n 是法向量（倒影的話是翻過去之前的）、hh 是那一點在瓶身的高度。
+ * pinHitter()、pinHitterExact() 共用。
+ */
+function pinShade(dx: number, dy: number, dz: number, nx: number, ny: number, nz: number, hh: number, mirror: boolean, grounded: boolean): void {
+  const [lx, ly, lz] = L_PIN
+  if (mirror) {
+    ny = -ny
+    dy = -dy
+  }
+  const lam = Math.max(0.0, nx * lx + ny * ly + nz * lz)
+  const h0 = lx - dx
+  const h1 = ly - dy
+  const h2 = lz - dz
+  const hl = Math.sqrt(h0 * h0 + h1 * h1 + h2 * h2)
+  const hx = h0 / hl
+  const hy = h1 / hl
+  const hz = h2 / hl
+  let v = 0.08 + 0.8 * lam + 0.45 * Math.max(0.0, nx * hx + ny * hy + nz * hz) ** 25
+  const rim = 1 + dx * nx + dy * ny + dz * nz // 白色亮面塑膠：輪廓附近映出周圍的燈光
+  v += 0.18 * rim ** 4
+  const stripe = PIN_STRIPE[0] < hh && hh < PIN_STRIPE[1]
+  if (stripe) v *= 0.45
+  if (grounded && hh < 0.05) v *= 0.55 + (0.45 * hh) / 0.05
+  HIT.v = v
+  HIT.s = 1.0
+  HIT.m = stripe ? MAT.STRIPE : MAT.PIN
+}
+
+/** 把瓶身當成繞著中心軸的旋轉體：找出視線跟中心軸最接近的地方，看那個高度的瓶身夠不夠粗。（Python 版的近似） */
 function pinHitter(cam: Vec3, foot: Vec3, axis: Vec3, mirror: boolean): Hitter {
   const [bx, , bz] = foot
   let by = foot[1]
@@ -678,7 +712,6 @@ function pinHitter(cam: Vec3, foot: Vec3, axis: Vec3, mirror: boolean): Hitter {
   const wy = cam[1] - by
   const wz = cam[2] - bz
   const e = ux * wx + uy * wy + uz * wz
-  const [lx, ly, lz] = L_PIN
 
   const hit: HitFn = (dx, dy, dz) => {
     const b = dx * ux + dy * uy + dz * uz
@@ -713,31 +746,159 @@ function pinHitter(cam: Vec3, foot: Vec3, axis: Vec3, mirror: boolean): Hitter {
     const n1 = ry / rl - uy * sl
     const n2 = rz / rl - uz * sl
     const nl = Math.sqrt(n0 * n0 + n1 * n1 + n2 * n2)
-    const nx = n0 / nl
-    let ny = n1 / nl
-    const nz = n2 / nl
-    if (mirror) {
-      ny = -ny
-      dy = -dy
-    }
-    const lam = Math.max(0.0, nx * lx + ny * ly + nz * lz)
-    const h0 = lx - dx
-    const h1 = ly - dy
-    const h2 = lz - dz
-    const hl = Math.sqrt(h0 * h0 + h1 * h1 + h2 * h2)
-    const hx = h0 / hl
-    const hy = h1 / hl
-    const hz = h2 / hl
-    let v = 0.08 + 0.8 * lam + 0.45 * Math.max(0.0, nx * hx + ny * hy + nz * hz) ** 25
-    const rim = 1 + dx * nx + dy * ny + dz * nz // 白色亮面塑膠：輪廓附近映出周圍的燈光
-    v += 0.18 * rim ** 4
-    const stripe = PIN_STRIPE[0] < hh && hh < PIN_STRIPE[1]
-    if (stripe) v *= 0.45
-    if (grounded && hh < 0.05) v *= 0.55 + (0.45 * hh) / 0.05
-    HIT.v = v
-    HIT.s = 1.0
-    HIT.m = stripe ? MAT.STRIPE : MAT.PIN
+    pinShade(dx, dy, dz, n0 / nl, n1 / nl, n2 / nl, hh, mirror, grounded)
     return t
+  }
+
+  const top: Vec3 = [bx + ux * PIN_H, by + uy * PIN_H, bz + uz * PIN_H]
+  return { p0: [bx, by, bz], p1: top, rad: PIN_RMAX + 0.01, hit }
+}
+
+const PIN_BASE_R = PIN_PROFILE[0][1]
+// 剖面拆成一般的數字陣列（每一條視線、每一截都要讀，不要每次拆 [高度, 半徑]）
+const PROF_H = Float64Array.from(PIN_PROFILE, ([h]) => h)
+const PROF_R = Float64Array.from(PIN_PROFILE, ([, r]) => r)
+
+/**
+ * 照真的旋轉體畫球瓶（網頁版才有，View.exactPins）。瓶身是 PIN_PROFILE 的 15 段，每一段是一截圓錐，
+ * 視線碰到哪一段、在哪裡都直接解出來（一元二次方程式），加上平的瓶底；法向量的斜率在剖面點之間內插（PIN_VSLOPE），
+ * 瓶身是平滑的。
+ *
+ * pinHitter() 只看視線離中心軸最近的那一點的粗細：從側面看（站著的瓶）很準，可是倒下的瓶朝著鏡頭時，
+ * 最近的那一點常常落在瓶頸，整條視線就照瓶頸的粗細算，輪廓少一大塊（中心軸跟視線夾 21° 少 23%、15° 少 34%）、
+ * 還多出一圈一圈的假花紋；從瓶底那頭看，瓶底會多一顆圓球。
+ *
+ * 從視線上離中心軸最近的地方（o）開始量（τ = t - to）：鏡頭離瓶十幾公尺，直接用 t 的話方程式的係數是
+ * 幾百減幾百剩千分之幾，GPU 的 32 位元浮點數算不準（gpu-glsl.ts 的 pinHit() 是照搬這裡）。
+ * 視線幾乎跟中心軸平行時沒有「最近的地方」，改從瓶身正中間的高度開始量。
+ */
+export function pinHitterExact(cam: Vec3, foot: Vec3, axis: Vec3, mirror: boolean): Hitter {
+  const [bx, , bz] = foot
+  let by = foot[1]
+  const [ux, , uz] = axis
+  let uy = axis[1]
+  const grounded = CONTACT > 0 && by < 0.02 && uy > 0.9 && !mirror // 站在地上：瓶底附近比較暗
+  if (mirror) {
+    by = -by
+    uy = -uy
+  }
+  const wx = cam[0] - bx
+  const wy = cam[1] - by
+  const wz = cam[2] - bz
+  const e = ux * wx + uy * wy + uz * wz
+  const segs = PIN_PROFILE.length - 1
+  const r2max = PIN_RMAX * PIN_RMAX
+
+  const hit: HitFn = (dx, dy, dz) => {
+    const b = dx * ux + dy * uy + dz * uz
+    const dd = dx * wx + dy * wy + dz * wz
+    const a2 = 1 - b * b // 沿著視線每走 1，離中心軸的距離變化（平方）的係數
+    // 從哪裡開始量：離中心軸最近的地方；幾乎平行的話用瓶身正中間的高度
+    const to = a2 > 1e-4 ? (e * b - dd) / a2 : Math.abs(b) > 1e-9 ? (PIN_H / 2 - e) / b : -dd
+    const px = wx + to * dx
+    const py = wy + to * dy
+    const pz = wz + to * dz
+    const ho = px * ux + py * uy + pz * uz // o 在瓶身的高度
+    const qx = px - ho * ux // o 離中心軸的向量
+    const qy = py - ho * uy
+    const qz = pz - ho * uz
+    const vx = dx - b * ux // 沿著視線，離中心軸的向量每走 1 變多少
+    const vy = dy - b * uy
+    const vz = dz - b * uz
+    const a0 = qx * qx + qy * qy + qz * qz // 離中心軸的距離平方 = a2 τ² + 2 a1 τ + a0
+    const a1 = qx * vx + qy * vy + qz * vz
+    // 只有離中心軸 PIN_RMAX 以內才可能打到：先算這一段的高度範圍，只試那幾截
+    let hLo = -Infinity
+    let hHi = Infinity
+    if (a2 > 1e-9) {
+      const disc = a1 * a1 - a2 * (a0 - r2max)
+      if (disc < 0) return -1
+      const sq = Math.sqrt(disc)
+      const h0 = ho + b * ((-a1 - sq) / a2)
+      const h1 = ho + b * ((-a1 + sq) / a2)
+      hLo = Math.min(h0, h1)
+      hHi = Math.max(h0, h1)
+    } else if (a0 >= r2max) return -1
+    let best = Infinity
+    let bestSeg = -1
+    for (let k = 0; k < segs; k++) {
+      const g0 = PROF_H[k]
+      const g1 = PROF_H[k + 1]
+      if (g1 < hLo || g0 > hHi) continue
+      const r0 = PROF_R[k]
+      const sl = (PROF_R[k + 1] - r0) / (g1 - g0)
+      const c0 = r0 + sl * (ho - g0) // 這一截的半徑 = c0 + c1 τ
+      const c1 = sl * b
+      const qa = a2 - c1 * c1
+      const qb = a1 - c0 * c1
+      const qc = a0 - c0 * c0
+      let t1: number
+      let t2: number
+      if (Math.abs(qa) < 1e-12) {
+        if (Math.abs(qb) < 1e-12) continue
+        t1 = t2 = -qc / (2 * qb)
+      } else {
+        const disc = qb * qb - qa * qc
+        if (disc < 0) continue
+        const sq = Math.sqrt(disc)
+        t1 = (-qb - sq) / qa
+        t2 = (-qb + sq) / qa
+        if (t1 > t2) {
+          const tmp = t1
+          t1 = t2
+          t2 = tmp
+        }
+      }
+      // 近的那個解先試；碰到的高度要在這一截裡面（這一截的半徑在 r0、r1 之間，不會是圓錐另一邊半徑是負的那一半）
+      for (let r = 0; r < 2; r++) {
+        const tau = r === 0 ? t1 : t2
+        const t = to + tau
+        if (t <= 0 || t >= best) continue
+        const h = ho + b * tau
+        if (h < g0 || h > g1) continue
+        best = t
+        bestSeg = k
+        break
+      }
+    }
+    // 平的瓶底
+    if (Math.abs(b) > 1e-9) {
+      const tau = -ho / b
+      const t = to + tau
+      if (t > 0 && t < best && a2 * tau * tau + 2 * a1 * tau + a0 <= PIN_BASE_R * PIN_BASE_R) {
+        best = t
+        bestSeg = -1
+      }
+    }
+    if (best === Infinity) return -1
+    const tau = best - to
+    const hh = ho + b * tau
+    let n0: number
+    let n1: number
+    let n2: number
+    if (bestSeg < 0) {
+      n0 = -ux
+      n1 = -uy
+      n2 = -uz
+    } else {
+      const rx = qx + tau * vx
+      const ry = qy + tau * vy
+      const rz = qz + tau * vz
+      const rl = Math.sqrt(rx * rx + ry * ry + rz * rz) || 1.0
+      const g0 = PROF_H[bestSeg]
+      const g1 = PROF_H[bestSeg + 1]
+      const f = Math.min(1, Math.max(0, (hh - g0) / (g1 - g0)))
+      const sl = PIN_VSLOPE[bestSeg] + (PIN_VSLOPE[bestSeg + 1] - PIN_VSLOPE[bestSeg]) * f
+      const m0 = rx / rl - ux * sl
+      const m1 = ry / rl - uy * sl
+      const m2 = rz / rl - uz * sl
+      const ml = Math.sqrt(m0 * m0 + m1 * m1 + m2 * m2)
+      n0 = m0 / ml
+      n1 = m1 / ml
+      n2 = m2 / ml
+    }
+    pinShade(dx, dy, dz, n0, n1, n2, hh, mirror, grounded)
+    return best
   }
 
   const top: Vec3 = [bx + ux * PIN_H, by + uy * PIN_H, bz + uz * PIN_H]
@@ -977,6 +1138,7 @@ export function lastShade(fr: Frame): { vals: Float64Array; tex: Float64Array; e
 export function render(fr: Frame, view: View, tone = true): Grid {
   const { W, H, rays } = fr
   const { cam, ball, rots, poses } = view
+  const pinHit = view.exactPins ? pinHitterExact : pinHitter
   const n = W * H
   const S = scratch(fr)
   const out = new Grid(W, H, tone)
@@ -1003,7 +1165,7 @@ export function render(fr: Frame, view: View, tone = true): Grid {
     const rdepth = S.rdepth.fill(INF)
     const mirrored: Hitter[] = []
     if (ball[1] > 0 && Math.abs(ball[0]) <= LANE_HW) mirrored.push(ballHitter(cam, ball, rots.slice(0, 1), view.holes, true)) // 掉進溝槽的球就不畫倒影
-    for (const pz of poses) if (pz && pz[0][1] > -0.05) mirrored.push(pinHitter(cam, pz[0], pz[1], true))
+    for (const pz of poses) if (pz && pz[0][1] > -0.05) mirrored.push(pinHit(cam, pz[0], pz[1], true))
     for (const { p0, p1, rad, hit } of mirrored) {
       const bb = fr.box(cam, p0, p1, rad)
       if (bb === null) continue
@@ -1029,7 +1191,7 @@ export function render(fr: Frame, view: View, tone = true): Grid {
   const objs: { bb: [number, number, number, number]; hit: HitFn; tag: number }[] = []
   const sharp = new Map<number, boolean>() // 畫面上夠大的東西才描邊，太小的描了反而像亂碼
   const hitters = [ballHitter(cam, ball, rots, view.holes, false)]
-  for (const pz of poses) if (pz) hitters.push(pinHitter(cam, pz[0], pz[1], false))
+  for (const pz of poses) if (pz) hitters.push(pinHit(cam, pz[0], pz[1], false))
   hitters.forEach(({ p0, p1, rad, hit }, k) => {
     const tag = k + 1
     const bb = fr.box(cam, p0, p1, rad)

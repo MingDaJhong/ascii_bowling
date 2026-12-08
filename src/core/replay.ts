@@ -81,7 +81,7 @@ export class Replay {
       poses: rec.poses[k],
       holes: this.ballType.holes,
       oil: [Math.min(ball[2], this.trackEnd) - 0.25, this.track],
-      pit: PIT_Z,
+      pit: PIT_Z, exactPins: true,
     }
   }
 }

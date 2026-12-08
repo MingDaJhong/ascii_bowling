@@ -75,7 +75,7 @@ export class SlowMo {
       poses: r.rec.poses[k],
       holes: r.ballType.holes,
       oil: [Math.min(b[2], r.trackEnd) - 0.25, r.track],
-      pit: PIT_Z,
+      pit: PIT_Z, exactPins: true,
     }
   }
 }

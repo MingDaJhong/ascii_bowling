@@ -1,8 +1,8 @@
 /**
  * 選單：背景是淡淡的波紋，前面是四個選項。↑↓ 選擇、Enter 開始，或直接按數字鍵、用點的。
  * 一般比賽下面多一行個人記錄（最高分、平均、全倒率，platform/records.ts），打完過一局才有。
- * 下面是畫面設定（畫質、密度、彩色／灰階／單色、光暈、CRT 濾鏡）和音效，開始玩之前就能先關掉會頭暈的效果、在安靜的地方先關掉聲音；
- * 最下面是全螢幕、重新整理（拿最新的版本）和現在的版本。
+ * 下面一段「畫面和聲音」（畫質、密度、彩色／灰階／單色、光暈、CRT 濾鏡、音效，排成等寬的格子），開始玩之前就能先關掉會頭暈的效果、在安靜的地方先關掉聲音；
+ * 最下面一行是全螢幕，和現在的版本、重新整理（拿最新的版本）。
  * 波紋動畫只當背景，不放進選單；頁面還在，直接開 #/wave 就看得到。
  */
 import { CHARS, SPEED, render } from '../core/wave'
@@ -54,9 +54,14 @@ export class MenuScene implements Scene {
     const build = currentBuild()
     const version = h('span', { class: 'menu-version' }, build ? `版本 ${buildName(build)}` : '開發版')
     const d = this.display
+    // 設定排成等寬的格子：六個（能用 WebGL）是三個一列，上面一列是換來換去的（畫質、密度、畫面），下面一列是開關；
+    // 四個（不能用 WebGL，沒有畫質、CRT）是兩個一列。不整齊地換行看起來很亂
+    const grid = h('div', { class: 'menu-grid' }, ...d.items.map((it) => it.el))
+    grid.style.setProperty('--cols', String(d.items.length % 3 === 0 ? 3 : 2))
+    // 最下面一行：左邊全螢幕，右邊現在的版本和重新整理（拿最新的版本，放在版本旁邊）
     const extras = h('div', { class: 'menu-extras' },
-      h('div', { class: 'menu-display' }, ...d.items.map((it) => it.el)),
-      h('div', { class: 'menu-display' }, ...(document.fullscreenEnabled ? [full] : []), reload, version))
+      h('section', { class: 'menu-sec' }, h('h2', { class: 'menu-sec-title' }, '畫面和聲音'), grid),
+      h('div', { class: 'menu-foot' }, ...(document.fullscreenEnabled ? [full] : []), h('span', { class: 'menu-build' }, version, reload)))
     if (!document.fullscreenEnabled && /iP(hone|od)/.test(navigator.userAgent)) extras.append(h('p', { class: 'hint' }, 'iPhone：按「分享」→「加入主畫面」，就能全螢幕玩'))
     this.root = h('div', { class: 'scene scene-menu', 'data-layout': 'overlay' },
       this.stage.el,

@@ -40,7 +40,7 @@
  */
 import { aimTarget, shownBoard } from '../core/aim'
 import { BALL_TYPES } from '../core/balls'
-import { FreePlay, Game, HELP, SEED, meterText, resultText, type Phase, type ShotResult } from '../core/game'
+import { FreePlay, Game, HELP, SEED, meterText, resultText, type MeterText, type Phase, type ShotResult } from '../core/game'
 import { FRAMES, TenPin, matchStats, score, scoreSheet, sheetText, spareBanner, strikeStreak, strikeTitle, streakWord, techPoints } from '../core/match'
 import { PyRandom } from '../core/py'
 import { liftFrame, pinInset, portraitFit, type Inset, type LensArea, type PortraitFit } from '../core/lens'
@@ -83,7 +83,6 @@ const THINK_BUDGET = 4 // 出手後每一格最多花幾毫秒算球瓶區（見
 const STILL_AFTER = 1.5 // 球瓶停下來（記錄播完）幾秒後畫面就不會再變：STRIKE!、SPARE 大字最晚在這之前停止閃爍
 const SLOW_HOLD = 0.8 // 慢動作重播播完後，停在最後一格多久才回到結果
 const LOW_OVERLAP = 1 // 直拿時主畫面往下移，瞄準時的球底最多可以被下面的站位、瞄準的字蓋住幾列
-const METER_RESERVE = 84 // 橫拿時右邊留給力道表的寬（CSS 像素）；力道表出現時量到比較寬就改用量到的（望遠小窗不能跟它疊）
 
 /**
  * 慢慢拖的時候，多少像素算一步：站位一片板、方向 0.1 度。
@@ -197,8 +196,6 @@ export class GameScene implements Scene {
   private sound = new ShotSound(speaker)
   private lensArea: { fr: Frame; area: LensArea } | null = null // 望遠小窗可以放的範圍（null = 要重量）
   private lensVer = 0 // 範圍重量過幾次（畫面靜止時沿用的那一格要跟著重畫）
-  private meterReserve = METER_RESERVE
-  private meterMeasured = false
   private slow: { mo: SlowMo; fr: Frame; start: number } | null = null // 慢動作重播中
   private slowSound = new ShotSound(speaker) // 重播用另一份：一般的播放記得大字的配樂放過了，重播完不會再放一次
 
@@ -270,6 +267,9 @@ export class GameScene implements Scene {
     this.stage = new Stage(BOWLING_GLYPHS, bowlingFit, BOWLING_SCREEN)
     const e = this.el
     e.meter.append(h('div', { class: 'meter-title' }, '力道'), e.meterBody, e.meterPct, e.meterSpeed, e.meterLast)
+    // 力道表沒在抓力道時是藏起來的（visibility: hidden，還是佔著位置）：一開始就先填好內容，寬度才是對的，
+    // 望遠小窗一開始就知道要讓多少（lensAreaFor()），不會等力道表第一次出現才往左跳。每一列一樣寬，所以力道多少都一樣寬
+    this.showMeter(meterText(0, this.meterRows, this.game.ballType))
     e.result.append(e.resultTitle, e.resultPins, e.resultTurkey, e.resultExtra)
     e.toast.append(e.toastHead, e.toastName, h('div', { class: 'toast-list' }, ...this.toastItems), e.toastNote)
     const full = (): void => {
@@ -321,7 +321,6 @@ export class GameScene implements Scene {
     // 畫面、左上的字、右上的狀態、記分表變大變小：力道表的高度、望遠小窗可以放的範圍都要重算
     this.ro = new ResizeObserver(() => {
       this.meterDirty = true
-      this.meterMeasured = false
       this.lensArea = null
       this.lensVer++
     })
@@ -713,6 +712,14 @@ export class GameScene implements Scene {
     }
   }
 
+  private showMeter(m: MeterText): void {
+    const e = this.el
+    setText(e.meterBody, m.lines.join('\n'))
+    setText(e.meterPct, m.percent)
+    setText(e.meterSpeed, m.speed)
+    setText(e.meterLast, m.last)
+  }
+
   /** 力道表要幾列高：直式畫面比較窄，表疊在球道上，矮一點 */
   private fitMeter(): void {
     if (!this.meterDirty) return
@@ -865,9 +872,12 @@ export class GameScene implements Scene {
     } else {
       const status = box(e.statusBox)
       const lows = [e.note, e.help, e.ballBtn].map((el) => box(el)?.top ?? c.bottom)
+      // 右界是力道表的左緣（藏起來時也量得到，見建構式）；畫面比畫面區窄、左右留白的話（密度高時格數到上限），
+      // 力道表可能整個在留白裡，這時一直放到畫面的右緣
+      const meterLeft = box(e.meter)?.left ?? c.right
       area = {
         left: 0,
-        right: Math.floor((c.width - this.meterReserve) / cw),
+        right: Math.floor((Math.min(c.right, meterLeft) - c.left) / cw),
         top: Math.ceil(row(status?.bottom ?? c.top)),
         bottom: Math.floor(row(Math.min(...lows))),
       }
@@ -973,21 +983,7 @@ export class GameScene implements Scene {
     const mv = this.slow || (this.layout === 'portrait' && phase !== 'power') ? null : g.meterValue(now)
     setVisible(e.meter, mv !== null)
     if (mv) {
-      const m = meterText(mv.p, this.meterRows, g.ballType, mv.last)
-      setText(e.meterBody, m.lines.join('\n'))
-      setText(e.meterPct, m.percent)
-      setText(e.meterSpeed, m.speed)
-      setText(e.meterLast, m.last)
-      if (!this.meterMeasured && this.layout === 'overlay') {
-        // 力道表第一次出現：量它實際多寬，比預留的寬的話，望遠小窗往左讓
-        this.meterMeasured = true
-        const w = this.stage.el.getBoundingClientRect().right - e.meter.getBoundingClientRect().left
-        if (w > this.meterReserve) {
-          this.meterReserve = w
-          this.lensArea = null
-          this.lensVer++
-        }
-      }
+      this.showMeter(meterText(mv.p, this.meterRows, g.ballType, mv.last))
     }
 
     const r = phase === 'result' && !this.slow ? g.result : null

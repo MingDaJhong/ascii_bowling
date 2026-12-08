@@ -5,6 +5,7 @@
  * - 望遠小窗：lensFrame()、putInset()、小窗裡的瞄準箭頭 putAimMark()、core/lens.ts 的 pinInset()；直拿時主畫面往下移、平板拉遠（liftFrame()、portraitFit()）
  * - 觸控拖曳的加速（platform/input.ts 的 dragGain()）
  * - 球瓶區的慢動作重播（core/slowmo.ts）：鏡頭擺在哪裡、播哪一段
+ * - 球瓶照真的旋轉體畫（render.ts 的 pinHitterExact()，View.exactPins）
  * - platform/calibrate.ts：字型的墨水量校正、光暈的模糊、量畫面卡不卡
  */
 import { describe, expect, it } from 'vitest'
@@ -16,8 +17,10 @@ import { finish } from '../src/core/physics'
 import { PyRandom } from '../src/core/py'
 import { Replay, aimCamera } from '../src/core/replay'
 import { SLOW, SlowMo, canSlowMo } from '../src/core/slowmo'
-import { BALL_Z0, PIN_H, PIT_Z, PY_PIT_Z, SPOTS, type Vec3 } from '../src/core/world'
-import { CHARS, Frame, Grid, INK, LITERAL, MAT, arrowSpot, lensFrame, put, putAimMark, putArrows, putBanner, putInset, render } from '../src/core/render'
+import { BALL_Z0, LANE_LEN, PIN_H, PIN_PROFILE, PIN_RMAX, PIT_Z, PY_PIT_Z, SPOTS, type Vec3 } from '../src/core/world'
+import {
+  CHARS, Frame, Grid, INK, LITERAL, MAT, arrowSpot, lensFrame, pinHitterExact, put, putAimMark, putArrows, putBanner, putInset, render,
+} from '../src/core/render'
 import { FrameWatch, INK_TOL, boxBlur, drawEvery, fitRamp } from '../src/platform/calibrate'
 import { dragGain } from '../src/platform/input'
 import data from './fixtures/render.json'
@@ -229,6 +232,27 @@ describe('望遠小窗', () => {
     }
   })
 
+  it('範圍超出畫面的部分不算（密度高、畫面比畫面區小，「選單」在畫面外面）', () => {
+    // 桌機 2.5×：格數到上限 800 × 250，畫面四周留黑邊，量到的上緣、下緣都在畫面外面
+    for (const [W, H, area] of [
+      [800, 250, { left: 0, right: 800, top: -26, bottom: 270 }],
+      [320, 100, { left: -5, right: 330, top: -10, bottom: 110 }],
+    ] as const) {
+      const { ins } = aimShot(W, H, 2.6, 4, area, 'side', 0, SPARE_LIMITS.boards)
+      expect(ins, `${W} × ${H}`).not.toBeNull()
+      const { i0, j0, frame } = ins!
+      expect(i0).toBeGreaterThanOrEqual(0)
+      expect(j0, `${W} × ${H}`).toBeGreaterThanOrEqual(0)
+      expect(i0 + frame.W + 2).toBeLessThanOrEqual(W)
+      expect(j0 + frame.H + 2).toBeLessThanOrEqual(H)
+      const inside = { left: Math.max(0, area.left), right: Math.min(W, area.right), top: Math.max(0, area.top), bottom: Math.min(H, area.bottom) }
+      expect(aimShot(W, H, 2.6, 4, inside, 'side', 0, SPARE_LIMITS.boards).ins).toEqual(ins)
+    }
+    // 直拿：記分表在畫面上面
+    const { ins } = aimShot(78, 84, 1.7, 20, { left: 0, right: 78, top: -8, bottom: 84 }, 'top')
+    expect(ins!.j0).toBeGreaterThanOrEqual(0)
+  })
+
   it('範圍太小就不畫', () => {
     expect(aimShot(168, 39, 2.6, 20, { left: 0, right: 130, top: 5, bottom: 31 }, 'side').ins).toBeNull()
     expect(aimShot(78, 84, 1.7, 20, { left: 0, right: 78, top: 20, bottom: 84 }, 'top').ins).toBeNull()
@@ -416,6 +440,130 @@ describe('球瓶區的慢動作重播', () => {
     expect(canSlowMo(shot.replay)).toBe(true)
     expect(canSlowMo(null)).toBe(false)
     expect(canSlowMo(new Replay({ ...rec, tHit: null }, shot.ballType))).toBe(false)
+  })
+})
+
+describe('球瓶照真的旋轉體畫（pinHitterExact）', () => {
+  const norm = (v: Vec3): Vec3 => {
+    const l = Math.hypot(...v)
+    return [v[0] / l, v[1] / l, v[2] / l]
+  }
+  const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+  const radius = (h: number): number => {
+    if (h <= 0 || h >= PIN_H) return 0
+    for (let k = 1; k < PIN_PROFILE.length; k++) {
+      const [h1, r1] = PIN_PROFILE[k]
+      if (h <= h1) {
+        const [h0, r0] = PIN_PROFILE[k - 1]
+        return r0 + ((r1 - r0) * (h - h0)) / (h1 - h0)
+      }
+    }
+    return 0
+  }
+  /**
+   * 對照組：沿著視線每 0.3 公釐走一步，進到瓶身裡面（PIN_PROFILE 內插的半徑以內）就是打到，再二分找表面。
+   * 只走視線在外接圓柱（半徑 PIN_RMAX、高 PIN_H）裡面的那一段，不然太慢
+   */
+  const march = (cam: Vec3, foot: Vec3, u: Vec3, d: Vec3): number => {
+    const w: Vec3 = [cam[0] - foot[0], cam[1] - foot[1], cam[2] - foot[2]]
+    const inside = (t: number): boolean => {
+      const v: Vec3 = [w[0] + t * d[0], w[1] + t * d[1], w[2] + t * d[2]]
+      const h = v[0] * u[0] + v[1] * u[1] + v[2] * u[2]
+      const r = radius(h)
+      return h > 0 && h < PIN_H && v[0] * v[0] + v[1] * v[1] + v[2] * v[2] - h * h < r * r
+    }
+    const b = d[0] * u[0] + d[1] * u[1] + d[2] * u[2]
+    const e = w[0] * u[0] + w[1] * u[1] + w[2] * u[2]
+    const dd = d[0] * w[0] + d[1] * w[1] + d[2] * w[2]
+    let lo0 = 0
+    let hi0 = 1e9
+    // 離中心軸 PIN_RMAX 以內：(1 - b²)t² + 2(dd - eb)t + (|w|² - e²) ≤ PIN_RMAX²
+    const qa = 1 - b * b
+    const qb = dd - e * b
+    const qc = w[0] * w[0] + w[1] * w[1] + w[2] * w[2] - e * e - PIN_RMAX * PIN_RMAX
+    if (qa > 1e-12) {
+      const disc = qb * qb - qa * qc
+      if (disc < 0) return -1
+      lo0 = Math.max(lo0, (-qb - Math.sqrt(disc)) / qa)
+      hi0 = Math.min(hi0, (-qb + Math.sqrt(disc)) / qa)
+    } else if (qc > 0) return -1
+    // 高度在 0～PIN_H 之間
+    if (Math.abs(b) > 1e-12) {
+      const t0 = -e / b
+      const t1 = (PIN_H - e) / b
+      lo0 = Math.max(lo0, Math.min(t0, t1))
+      hi0 = Math.min(hi0, Math.max(t0, t1))
+    }
+    for (let t = lo0 - 0.0003; t < hi0 + 0.0003; t += 0.0003) {
+      if (t <= 0 || !inside(t)) continue
+      let lo = t - 0.0003
+      let hi = t
+      for (let k = 0; k < 20; k++) {
+        const m = (lo + hi) / 2
+        if (inside(m)) hi = m
+        else lo = m
+      }
+      return hi
+    }
+    return -1
+  }
+
+  // 躺在地上的瓶：瓶肚貼地，yaw 0 是橫躺（從犯規線看是橫的），越大越朝著鏡頭
+  const lying = (yaw: number, x = 0, z = LANE_LEN + 0.3): [Vec3, Vec3] => {
+    const a = (yaw * Math.PI) / 180
+    const u: Vec3 = [Math.cos(a), 0, -Math.sin(a)]
+    return [[x - (u[0] * PIN_H) / 2, PIN_RMAX, z - (u[2] * PIN_H) / 2], u]
+  }
+  const poses: [string, Vec3, Vec3][] = [
+    ['站著', [0, 0, LANE_LEN], [0, 1, 0]],
+    ['往右後方斜 30°', [0.1, 0, LANE_LEN + 0.2], norm([0.4, 0.87, 0.3])],
+    ...[0, 40, 75, 88, 92, 135, 180].map((yaw): [string, Vec3, Vec3] => [`倒下 ${yaw}°`, ...lying(yaw)]),
+    ['倒下、瓶底朝著鏡頭（從瓶底那頭看）', ...lying(-88)],
+  ]
+  const cams: [string, Vec3][] = [['犯規線', [0.2, 1.2, BALL_Z0 - 0.7]], ['慢動作（瓶區前面）', [0.25, 0.55, LANE_LEN - 1.4]]]
+
+  it('輪廓、碰到的地方跟逐步找的一樣（站著、斜的、倒下朝各個方向；犯規線、瓶區前面看；倒影）', () => {
+    const S = 64
+    for (const [cname, cam] of cams) {
+      for (const [pname, foot, u] of poses) {
+        for (const mirror of [false, true]) {
+          const f: Vec3 = mirror ? [foot[0], -foot[1], foot[2]] : foot
+          const a: Vec3 = mirror ? [u[0], -u[1], u[2]] : u
+          const c: Vec3 = [f[0] + (a[0] * PIN_H) / 2, f[1] + (a[1] * PIN_H) / 2, f[2] + (a[2] * PIN_H) / 2]
+          const fwd = norm([c[0] - cam[0], c[1] - cam[1], c[2] - cam[2]])
+          const right = norm(cross([0, 1, 0], fwd))
+          const up = cross(fwd, right)
+          const half = ((PIN_H / 2 + PIN_RMAX) / Math.hypot(c[0] - cam[0], c[1] - cam[1], c[2] - cam[2])) * 1.1
+          const hitter = pinHitterExact(cam, foot, u, mirror)
+          let real = 0
+          let wrong = 0
+          let far = 0
+          for (let j = 0; j < S; j++) {
+            for (let i = 0; i < S; i++) {
+              const x = ((i + 0.5) / S * 2 - 1) * half
+              const y = (1 - (j + 0.5) / S * 2) * half
+              const d = norm([fwd[0] + x * right[0] + y * up[0], fwd[1] + x * right[1] + y * up[1], fwd[2] + x * right[2] + y * up[2]])
+              const want = march(cam, f, a, d)
+              const got = hitter.hit(d[0], d[1], d[2])
+              if (want > 0) real++
+              if (want > 0 !== got > 0) wrong++
+              else if (want > 0 && Math.abs(got - want) > 0.001) far++
+            }
+          }
+          const tag = `${cname}、${pname}${mirror ? '（倒影）' : ''}`
+          expect(real, tag).toBeGreaterThan(100)
+          expect(wrong, `${tag}：輪廓不一樣的像素（共 ${real}）`).toBeLessThanOrEqual(2)
+          expect(far, `${tag}：碰到的地方差超過 1 公釐`).toBe(0)
+        }
+      }
+    }
+  })
+
+  it('遊戲的畫面（瞄準、重播、慢動作）都用真的形狀；不給就是 Python 版的近似', () => {
+    const shot = finish(searchShot(new PyRandom(3)))
+    const mo = new SlowMo(shot.replay, new Frame(168, 39))
+    const g = new Game(new PyRandom(1))
+    for (const v of [mo.view(0), shot.replay.view(0), g.view(0)]) expect(v.exactPins).toBe(true)
   })
 })
 

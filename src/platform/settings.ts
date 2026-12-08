@@ -10,8 +10,7 @@
  * 密度：格子的欄數、列數乘幾倍（字跟著變小，看到的範圍不變），1× 就是原本的格數。照搬 ../ascii_ping。
  * 沒自己選過的話：桌機 2×、手機和平板 1.5×（格子多、手機的 GPU 也比較慢）；原本的畫質、不能用 WebGL2 是 1×（CPU 一格一格算）。
  * 灰階、單色就是終端機版的兩種模式（render() 的 tone）；彩色是灰階再依東西上色。
- * CRT 濾鏡沒有自己選過的話：記憶體不到 4 GB 的裝置預設關掉，開著的時候一直很卡（不到 25 fps）也會自動關掉
- * （只關這一次，不記下來，下次開還會再試）。
+ * CRT 濾鏡預設關：是額外的效果，要的人自己打開（而且每一格都要多算一次整個畫面）。
  */
 export type Look = 'color' | 'gray' | 'mono'
 export const LOOKS: readonly Look[] = ['color', 'gray', 'mono']
@@ -35,16 +34,10 @@ interface Display {
 }
 
 const KEY = 'ascii-bowling.display'
-export const display: Display = { quality: 'ascii', density: 1, look: 'color', glow: true, crt: true, sound: true }
-let crtChosen = false // 玩家自己選過 CRT 開或關（沒選過的話，太卡會自動關掉）
+export const display: Display = { quality: 'ascii', density: 1, look: 'color', glow: true, crt: false, sound: true }
 let densityChosen = false // 玩家自己選過密度（沒選過的話照裝置決定，見 defaultDensity()）
 let gpuOk: () => boolean = () => true // 能不能用 GPU 畫 ASCII 70 階（main.ts 接上 platform/webgl.ts，這裡不直接 import，測試才不用碰 WebGL）
 const listeners = new Set<() => void>()
-
-function lowEnd(): boolean {
-  const mem = (navigator as { deviceMemory?: number }).deviceMemory // 只有 Chrome 有
-  return mem !== undefined && mem < 4
-}
 
 /** 手機、平板（沒有滑鼠的觸控裝置） */
 function handheld(): boolean {
@@ -72,17 +65,14 @@ function load(): void {
   if (s.look && LOOKS.includes(s.look)) display.look = s.look
   if (typeof s.glow === 'boolean') display.glow = s.glow
   if (typeof s.sound === 'boolean') display.sound = s.sound
-  if (typeof s.crt === 'boolean') {
-    display.crt = s.crt
-    crtChosen = true
-  } else display.crt = !lowEnd()
+  if (typeof s.crt === 'boolean') display.crt = s.crt
 }
 
 function save(): void {
   try {
     localStorage.setItem(KEY, JSON.stringify({
       quality: display.quality, density: densityChosen ? display.density : undefined,
-      look: display.look, glow: display.glow, crt: crtChosen ? display.crt : undefined, sound: display.sound,
+      look: display.look, glow: display.glow, crt: display.crt, sound: display.sound,
     }))
   } catch {
     // 寫不進去就算了，只是下次要重選
@@ -149,21 +139,12 @@ export function toggleGlow(): void {
 
 export function toggleCrt(): void {
   display.crt = !display.crt
-  crtChosen = true
   changed()
 }
 
 export function toggleSound(): void {
   display.sound = !display.sound
   changed()
-}
-
-/** CRT 開著一直很卡：沒自己選過的話就關掉（這次而已，不記下來） */
-export function crtTooSlow(): void {
-  if (crtChosen || !display.crt) return
-  display.crt = false
-  for (const fn of listeners) fn()
-  console.info('CRT 濾鏡：畫面太卡，先關掉了（選單裡可以再打開）')
 }
 
 load()

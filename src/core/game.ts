@@ -322,7 +322,7 @@ export class Game {
     const guide = [x0, BALL_Z0, Math.tan(radians(this.aim)), GUIDE_LEN] as const
     return {
       cam: aimCamera(x0), ball: [x0, BALL_R, BALL_Z0], rots: [IDENTITY], poses: rackPoses(this.rack),
-      holes: this.ballType.holes, guide, pit: PIT_Z,
+      holes: this.ballType.holes, guide, pit: PIT_Z, exactPins: true,
     }
   }
 

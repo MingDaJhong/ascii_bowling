@@ -11,7 +11,7 @@ import type { Grid } from '../core/render'
 import type { GpuLook } from '../platform/gpu-scene'
 import { HiAtlas } from '../platform/hifi-atlas'
 import { AsciiScreen, type FitOptions, type Look, type ScreenOptions } from '../platform/screen'
-import { crtTooSlow, display, quality } from '../platform/settings'
+import { display, quality } from '../platform/settings'
 import { getWebGL } from '../platform/webgl'
 
 let stageIds = 0
@@ -110,7 +110,6 @@ export class Stage {
     if (gl) {
       this.adopt(gl)
       on = gl.draw(screen, grid, look, display.crt)
-      if (on && display.crt && gl.slow) crtTooSlow()
     }
     if (!on) {
       // Canvas 2D：同一格、同樣的設定（畫面靜止時）就不用再畫，canvas 上還是上一次畫的
@@ -155,7 +154,6 @@ export class Stage {
         this.hiAtlas ??= new HiAtlas()
         const o = gpu.out
         if (gl.drawHiTex(screen, this.hiAtlas, pic.fr.W, pic.fr.H, o.cells, o.rgb, o.glow, display.crt, gpu.reused)) {
-          if (display.crt && gl.slow) crtTooSlow()
           this.drawn2d = null
           this.setGlOn(true)
           return
@@ -178,7 +176,7 @@ export class Stage {
   private adopt(gl: NonNullable<ReturnType<typeof getWebGL>>): void {
     if (gl.canvas.parentElement !== this.el) {
       this.el.append(gl.canvas)
-      gl.resetWatch()
+      gl.moved()
     }
   }
 

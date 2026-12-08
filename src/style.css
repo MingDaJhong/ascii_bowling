@@ -581,7 +581,8 @@ body {
   gap: calc(var(--gap) * 0.8);
 }
 
-.popup-sec-title {
+.popup-sec-title,
+.menu-sec-title {
   margin: 0;
   padding-bottom: 0.25em;
   border-bottom: 1px solid var(--line);
@@ -1028,26 +1029,66 @@ body {
   font-size: 0.9em;
 }
 
+/* 主選單下面：「畫面和聲音」一段（小標題跟遊戲的選單一樣），最下面一行全螢幕、版本、重新整理 */
 .menu-extras {
-  margin-top: 0.8em;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9em;
+  margin-top: 1.4em;
 }
 
-.menu-display {
+.menu-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5em;
+}
+
+/* 等寬的格子（欄數 --cols 由 menu-scene.ts 照按鈕的數目設），對應的按鍵靠右 */
+.menu-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr));
+  gap: 0.4em;
+}
+
+.menu-grid .btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 0.7em;
+  overflow: hidden;
+}
+
+/* 格子和最下面一行的按鈕一樣高；觸控的再高一點，手指才好按 */
+.menu-extras .btn {
+  min-height: 2.4em;
+}
+
+[data-input="touch"] .menu-extras .btn {
+  min-height: 2.9em;
+}
+
+.menu-foot {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 0.4em;
+  align-items: center;
+  gap: 0.4em;
 }
 
-.menu-extras .btn {
-  margin-top: 0.4em;
+/* 現在的版本（程式檔名的雜湊）：手機上看得出來換到新版本了沒；重新整理放在它旁邊，整組靠右 */
+.menu-build {
+  display: flex;
+  align-items: center;
+  gap: 0.7em;
+  margin-left: auto;
 }
 
-/* 現在的版本（程式檔名的雜湊）：手機上看得出來換到新版本了沒 */
 .menu-version {
-  align-self: center;
-  margin-top: 0.4em;
   color: var(--dim);
   font-size: 0.85em;
+}
+
+.menu-extras .hint {
+  margin: 0;
 }
 
 /* 橫拿的手機、矮的視窗：左邊四個選項，右邊設定；選項的上下留白少一點（要放在上面那些規則的後面才蓋得掉） */
