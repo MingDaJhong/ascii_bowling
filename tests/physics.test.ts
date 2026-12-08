@@ -208,7 +208,7 @@ describe('整球', () => {
     expect(rate(0.0, 0, 20, 2), '正面').toBeLessThanOrEqual(0.3)
     const sweep = (ang: number): number => [1.0, 1.5, 3.25, 3.75, 4.25].reduce((s, off, i) => s + rate(off, ang, 12, 100 + i), 0)
     expect(sweep(6), '口袋邊緣：6° 比 2° 好打').toBeGreaterThan(sweep(2) + 0.5)
-  })
+  }, 30_000) // 160 球的物理：開發用的 Mac 上約 3 秒，GitHub Actions 的機器慢一倍以上、核心又少，預設的 5 秒會逾時
 })
 
 describe('球坑', () => {
