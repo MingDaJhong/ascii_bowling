@@ -522,6 +522,59 @@ body {
   gap: calc(var(--gap) * 1.6);
 }
 
+/*
+ * 一般比賽、自由練習橫拿：排成左右兩欄（左邊這一局、瞄準，右邊畫面和聲音，回主選單、回到遊戲在最下面），
+ * 一欄排下來的話，橫拿的手機要捲好幾下。.popup-side 拆開（display: contents），裡面的每一段直接排進格子
+ */
+.scene-game[data-layout="overlay"] .popup-panel:not(.wide) {
+  width: min(94vw, 42em);
+}
+
+.scene-game[data-layout="overlay"] .popup-body:not(.spare) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-areas:
+    "aim screen"
+    "foot foot"
+    "hint hint";
+  grid-template-rows: auto auto auto;
+  gap: calc(var(--gap) * 1.2) calc(var(--gap) * 2);
+  align-items: start;
+}
+
+.scene-game[data-layout="overlay"] .popup-body.has-main {
+  grid-template-areas:
+    "main screen"
+    "aim screen"
+    "foot foot"
+    "hint hint";
+  grid-template-rows: auto 1fr auto auto;
+}
+
+.scene-game[data-layout="overlay"] .popup-body:not(.spare) .popup-side {
+  display: contents;
+}
+
+.scene-game[data-layout="overlay"] .popup-body:not(.spare) .sec-main {
+  grid-area: main;
+}
+
+.scene-game[data-layout="overlay"] .popup-body:not(.spare) .sec-aim {
+  grid-area: aim;
+}
+
+.scene-game[data-layout="overlay"] .popup-body:not(.spare) .sec-screen {
+  grid-area: screen;
+}
+
+.scene-game[data-layout="overlay"] .popup-body:not(.spare) .popup-foot {
+  grid-area: foot;
+}
+
+.scene-game[data-layout="overlay"] .popup-body:not(.spare) .popup-hint {
+  grid-area: hint;
+}
+
 .popup-sec {
   display: flex;
   flex-direction: column;
@@ -842,6 +895,11 @@ body {
   color: var(--accent);
 }
 
+/* 橫式（自動示範）用鍵盤的話，下面置中的按鍵說明很長（A、D、C、G、V、M…），窄一點的視窗會疊到左下角的球種、球速：那一塊往上移一行 */
+[data-input="keyboard"] .scene-demo[data-layout="overlay"] > .info.bottom {
+  margin-bottom: calc(var(--hud) * 1.7);
+}
+
 /* ── 直式（自動示範）：上面畫面，下面字幕 ───────────────────── */
 .scene-demo[data-layout="portrait"] {
   --stage-h: min(100vw, 52vh);
@@ -889,6 +947,11 @@ body {
   align-self: center;
   justify-self: center;
   width: min(92vw, 34em);
+  /* 比畫面高的話面板裡面上下捲（不然最上面的標題、最下面的按鈕會被切掉，也捲不到） */
+  max-height: calc(100% - 2 * var(--gap));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
   padding: clamp(16px, 4vmin, 36px);
   border: 1px solid var(--line);
   background: rgba(0, 0, 0, 0.8);
@@ -977,6 +1040,42 @@ body {
 
 .menu-extras .btn {
   margin-top: 0.4em;
+}
+
+/* 現在的版本（程式檔名的雜湊）：手機上看得出來換到新版本了沒 */
+.menu-version {
+  align-self: center;
+  margin-top: 0.4em;
+  color: var(--dim);
+  font-size: 0.85em;
+}
+
+/* 橫拿的手機、矮的視窗：左邊四個選項，右邊設定；選項的上下留白少一點（要放在上面那些規則的後面才蓋得掉） */
+@media (orientation: landscape) and (max-height: 620px) {
+  .menu {
+    display: grid;
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    gap: 0 clamp(16px, 3vw, 32px);
+    align-items: center;
+    width: min(96vw, 62em);
+    padding: clamp(10px, 3vmin, 24px) clamp(14px, 3vmin, 28px);
+  }
+
+  .menu .sub {
+    margin-bottom: 0.6em;
+  }
+
+  .item {
+    padding: 0.4em 0.8em;
+  }
+
+  .menu-main .hint {
+    margin-top: 0.5em;
+  }
+
+  .menu-extras {
+    margin-top: 0;
+  }
 }
 
 /* ── 技術球的選單 ─────────────────────────────────────── */

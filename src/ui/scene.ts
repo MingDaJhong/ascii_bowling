@@ -1,6 +1,7 @@
 /** 一個畫面（選單、遊戲、自動示範、波紋）都長這樣，main.ts 負責切換和每一格的更新。 */
 import { CHARS, INK } from '../core/render'
 import type { FitOptions, RGB, ScreenOptions } from '../platform/screen'
+import { density } from '../platform/settings'
 
 export interface Scene {
   readonly root: HTMLElement
@@ -15,8 +16,14 @@ export interface Scene {
 /** 換到 hash 那個畫面；replace = true 是換掉現在這一頁的瀏覽記錄（技術球換球瓶陣：換了好幾次以後，瀏覽器的「上一頁」才不用一個一個退回去） */
 export type Navigate = (hash: string, replace?: boolean) => void
 
-/** 保齡球畫面的格數：瀏覽器比終端機的 Python 版快很多，可以畫得更細（終端機版最多 240 × 72） */
+/** 保齡球畫面的格數（密度 1×）：瀏覽器比終端機的 Python 版快很多，可以畫得更細（終端機版最多 240 × 72） */
 export const BOWLING_FIT: FitOptions = { maxCols: 320, maxRows: 100, minCell: 5 }
+
+/** 照密度（設定）放大的格數：欄數、列數乘上密度，一格最小的寬度除以密度（字跟著變小，看到的範圍不變） */
+export function bowlingFit(): FitOptions {
+  const d = density()
+  return { maxCols: Math.round(BOWLING_FIT.maxCols * d), maxRows: Math.round(BOWLING_FIT.maxRows * d), minCell: BOWLING_FIT.minCell / d }
+}
 
 /**
  * 直式的鏡頭（Frame 的 fitAspect）：直式畫面的大小是看寬度決定的，畫面再高球瓶也不會變大，

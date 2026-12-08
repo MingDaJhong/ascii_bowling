@@ -2,15 +2,16 @@
  * 自動示範：一直播放隨機的全倒球。Q / Esc 回選單。
  * 畫面設定（C 彩色／灰階／單色、G 光暈、V CRT 濾鏡）和音效（M）在 main.ts 統一處理；觸控的按鈕只換畫面，其他的在主選單。
  */
-import { DemoShot, SEED, searchShot } from '../core/demo'
+import { DemoShot, SEED, searchShot, strikeRow } from '../core/demo'
 import { finish } from '../core/physics'
+import type { Picture } from '../core/picture'
 import { PyRandom } from '../core/py'
 import { Frame, MAT } from '../core/render'
 import { speaker } from '../platform/audio'
 import { bindButton, inputMode } from '../platform/input'
-import { LOOK_NAME, cycleLook, display } from '../platform/settings'
+import { LOOK_NAME, cycleLook, density, display } from '../platform/settings'
 import { getWebGL } from '../platform/webgl'
-import { BALL_COLORS, BOWLING_FIT, BOWLING_GLYPHS, BOWLING_SCREEN, isPortrait, type Navigate, type Scene } from './scene'
+import { BALL_COLORS, BOWLING_GLYPHS, BOWLING_SCREEN, bowlingFit, isPortrait, type Navigate, type Scene } from './scene'
 import { ShotSound } from './shot-sound'
 import { Stage, h, setText } from './stage'
 
@@ -30,11 +31,13 @@ export class DemoScene implements Scene {
   private help = h('div', { class: 'help line' })
   private lookBtn = h('button', { class: 'btn small touch-only' })
   private sound = new ShotSound(speaker)
+  private pic: Picture = { fr: null!, view: null!, arrows: false, inset: null, aimScale: 1, banner: null } // 每一格重用
+  private banner = { word: 'STRIKE!', row: 0, scale: 1 }
 
   constructor(private nav: Navigate) {
     this.shot = finish(searchShot(this.rng)) // 第一球直接算完：剛切換過來，多等幾十毫秒看不出來
     this.next = searchShot(this.rng)
-    this.stage = new Stage(BOWLING_GLYPHS, () => BOWLING_FIT, BOWLING_SCREEN)
+    this.stage = new Stage(BOWLING_GLYPHS, bowlingFit, BOWLING_SCREEN)
     const menu = h('button', { class: 'btn small' }, '選單')
     this.root = h('div', { class: 'scene scene-demo' },
       this.stage.el,
@@ -75,10 +78,17 @@ export class DemoScene implements Scene {
       T = 0
     }
     this.stage.screen.setColor(MAT.BALL, BALL_COLORS[this.shot.ballType.key])
-    this.stage.draw(this.shot.frame(this.fr, T, display.look !== 'mono'))
+    // 跟 DemoShot.frame() 一樣的畫面（STRIKE! 大字閃幾下再停住），畫法由 Stage.show() 照畫質決定
+    const pic = this.pic
+    pic.fr = this.fr
+    pic.view = this.shot.replay.view(T)
+    this.banner.row = strikeRow(this.fr.H)
+    this.banner.scale = Math.max(1, Math.floor(density()))
+    pic.banner = this.shot.strikeShown(T) ? this.banner : null
+    this.stage.show(pic, null)
     this.sound.update(this.shot.replay, T, T > this.shot.tStrike ? 'STRIKE!' : null)
     setText(this.info, this.shot.hudText(T))
-    setText(this.help, inputMode() === 'keyboard' ? `C 畫面　G 光暈${getWebGL() ? '　V CRT 濾鏡' : ''}　M 音效　Q／Esc 回選單` : null)
+    setText(this.help, inputMode() === 'keyboard' ? `${getWebGL() ? 'A 畫質　' : ''}D 密度　C 畫面　G 光暈${getWebGL() ? '　V CRT 濾鏡' : ''}　M 音效　Q／Esc 回選單` : null)
     setText(this.lookBtn, LOOK_NAME[display.look])
     this.think()
   }

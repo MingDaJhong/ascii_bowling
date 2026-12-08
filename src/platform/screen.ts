@@ -60,7 +60,7 @@ const PALETTE: Record<keyof typeof MAT, RGB> = {
 }
 
 /** 光暈：比 threshold 亮的部分才發光；模糊的半徑以格為單位（格子是 1 : 2，直的半徑一半，看起來才是圓的） */
-const GLOW = { threshold: 0.3, gain: 0.75, rx: 2, ry: 1, passes: 2 }
+export const GLOW = { threshold: 0.3, gain: 0.75, rx: 2, ry: 1, passes: 2 }
 
 /** 這一格要怎麼畫（每一格都會讀，由畫面依設定給） */
 export interface Look {

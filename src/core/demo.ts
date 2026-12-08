@@ -103,11 +103,14 @@ export class DemoShot {
   /** 畫一格（含 STRIKE! 大字）。 */
   frame(fr: Frame, T: number, tone = true): Grid {
     const grid = render(fr, this.replay.view(T), tone)
-    const since = T - this.tStrike // 最後一支瓶倒下後，閃幾下再停住
-    if (since > 0 && (since > 0.9 || Math.trunc(since / 0.15) % 2 === 0)) {
-      putBanner(grid, 'STRIKE!', Math.max(0, Math.trunc(fr.H * 0.12)))
-    }
+    if (this.strikeShown(T)) putBanner(grid, 'STRIKE!', strikeRow(fr.H))
     return grid
+  }
+
+  /** 這一格有沒有 STRIKE! 大字：最後一支瓶倒下後，閃幾下再停住（網頁版拆出來的，ASCII 70 階的畫面也要用） */
+  strikeShown(T: number): boolean {
+    const since = T - this.tStrike
+    return since > 0 && (since > 0.9 || Math.trunc(since / 0.15) % 2 === 0)
   }
 
   /** 左下角的資訊（這一球的球種、球速、轉速）；全倒之後就不顯示 */
@@ -116,4 +119,9 @@ export class DemoShot {
     const th = this.throw
     return `${this.ballType.name}  ${fmtFixed(th.speed * 3.6, 1, 4)} km/h  ${fmtFixed((th.rev * 60) / (2 * Math.PI), 0, 3)} rpm`
   }
+}
+
+/** STRIKE! 大字從第幾列開始 */
+export function strikeRow(H: number): number {
+  return Math.max(0, Math.trunc(H * 0.12))
 }

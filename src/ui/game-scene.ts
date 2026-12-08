@@ -44,18 +44,19 @@ import { FreePlay, Game, HELP, SEED, meterText, resultText, type Phase, type Sho
 import { FRAMES, TenPin, matchStats, score, scoreSheet, sheetText, spareBanner, strikeStreak, strikeTitle, streakWord, techPoints } from '../core/match'
 import { PyRandom } from '../core/py'
 import { liftFrame, pinInset, portraitFit, type Inset, type LensArea, type PortraitFit } from '../core/lens'
-import { FIT_ASPECT, Frame, MAT, putAimMark, putArrows, putBanner, putInset, render, type Grid } from '../core/render'
+import type { Picture } from '../core/picture'
+import { FIT_ASPECT, Frame, MAT, type View } from '../core/render'
 import { SLOW, SlowMo, canSlowMo } from '../core/slowmo'
 import { BONUS, LEVEL_NAME, SPARES, SpareChallenge, bestShot, cleared, findSplit, type SpareSet } from '../core/spares'
 import { speaker, type Jingle } from '../platform/audio'
 import { bindButton, bindDrag, bindTap, inputMode, onInputMode } from '../platform/input'
 import { HAND_NAME, player, toggleDetails, toggleHand, toggleLens } from '../platform/player'
 import { addMatchGame, addSpareTry, matchRecord, matchSummary, setLastSpare, spareRecord } from '../platform/records'
-import { display } from '../platform/settings'
+import { density, display } from '../platform/settings'
 import { canShare, shareText } from '../platform/share'
 import { DisplayButtons } from './display-buttons'
 import { pinArt } from './pin-art'
-import { BALL_COLORS, BOWLING_FIT, BOWLING_GLYPHS, BOWLING_SCREEN, PORTRAIT_FIT, isPortrait, type Navigate, type Scene } from './scene'
+import { BALL_COLORS, BOWLING_GLYPHS, BOWLING_SCREEN, PORTRAIT_FIT, bowlingFit, isPortrait, type Navigate, type Scene } from './scene'
 import { ShotSound } from './shot-sound'
 import { spareStats } from './spare-scene'
 import { Stage, h, setText, setVisible } from './stage'
@@ -184,7 +185,8 @@ export class GameScene implements Scene {
   private fr: Frame | null = null
   private fit: PortraitFit = { lift: 0, scale: 1 } // 直拿：主畫面往下移幾列、鏡頭拉遠幾倍（core/lens.ts 的 portraitFit()）
   private liftDirty = true // 畫面大小變了，下次瞄準時要重量 fit
-  private still: { key: string; fr: Frame; grid: Grid } | null = null // 畫面靜止時沿用的那一格（見 grid()）
+  private still: { key: string; fr: Frame; view: View } | null = null // 畫面靜止時沿用的鏡頭（見 show()）
+  private pic: Picture = { fr: null!, view: null!, arrows: false, inset: null, aimScale: 1, banner: null } // 每一格重用，不每格建立
   private layout: Layout | null = null
   private meterRows = 20
   private meterDirty = true
@@ -265,7 +267,7 @@ export class GameScene implements Scene {
       // 補中一般用直球（不會勾，比較好瞄）；想用別的球一樣按 Tab、「換球」
       this.game.typeI = Math.max(0, BALL_TYPES.findIndex((t) => t.key === 'STRAIGHT'))
     }
-    this.stage = new Stage(BOWLING_GLYPHS, () => BOWLING_FIT, BOWLING_SCREEN)
+    this.stage = new Stage(BOWLING_GLYPHS, bowlingFit, BOWLING_SCREEN)
     const e = this.el
     e.meter.append(h('div', { class: 'meter-title' }, '力道'), e.meterBody, e.meterPct, e.meterSpeed, e.meterLast)
     e.result.append(e.resultTitle, e.resultPins, e.resultTurkey, e.resultExtra)
@@ -502,6 +504,11 @@ export class GameScene implements Scene {
     }
     const section = (title: string, ...kids: HTMLElement[]): HTMLElement =>
       h('section', { class: 'popup-sec' }, h('h2', { class: 'popup-sec-title' }, title), ...kids)
+    // 每一段在橫拿的版面放哪一欄（style.css 的 .popup-body：橫拿時左邊這一局、瞄準，右邊畫面和聲音）
+    const area = (el: HTMLElement, name: string): HTMLElement => {
+      el.classList.add(`sec-${name}`)
+      return el
+    }
     const grid = (...kids: HTMLElement[]): HTMLElement => h('div', { class: 'popup-grid' }, ...kids)
 
     let main: HTMLElement | null = null
@@ -535,16 +542,17 @@ export class GameScene implements Scene {
     } else if (this.match) {
       main = section('這一局', e.matchStats, grid(add(e.restartItem, () => this.restart()), add(e.shareItem, () => void this.share())))
     }
-    const aim = section('瞄準', grid(add(e.lensItem, () => this.switchLens()), add(e.handItem, () => this.switchHand())))
+    if (main) area(main, 'main')
+    const aim = area(section('瞄準', grid(add(e.lensItem, () => this.switchLens()), add(e.handItem, () => this.switchHand()))), 'aim')
     const looks = d.items.map((it) => add(it.el, it.act))
     // iPhone 的 Safari 不能全螢幕（要「加入主畫面」）
     if (document.fullscreenEnabled) looks.push(add(e.fullItem, full))
-    const screen = section('畫面和聲音', grid(...looks))
+    const screen = area(section('畫面和聲音', grid(...looks)), 'screen')
     const foot = h('div', { class: 'popup-foot' }, add(e.homeItem, () => this.nav('#/')), add(e.closeItem, () => this.closePopup()))
     const keys = sp ? '方向鍵選擇　Enter 確定　[ ] 換球瓶陣　Esc 關掉' : '方向鍵選擇　Enter 確定　Esc 關掉'
     // 回主選單、回到遊戲放在右邊那一欄的最下面（技術球橫拿時左邊比較高，右邊有空位；一欄的時候就是整個選單的最下面）
     const side = h('div', { class: 'popup-side' }, aim, screen, foot, h('div', { class: 'popup-hint key-only' }, keys))
-    const body = h('div', { class: `popup-body${sp ? ' spare' : ''}` }, ...(main ? [main] : []), side)
+    const body = h('div', { class: `popup-body${sp ? ' spare' : main ? ' has-main' : ''}` }, ...(main ? [main] : []), side)
     const panel = h('div', { class: `popup-panel${sp ? ' wide' : ''}`, role: 'dialog', 'aria-label': '選單' }, body)
     this.popupItems = items
     e.popup.append(panel)
@@ -733,7 +741,7 @@ export class GameScene implements Scene {
     if (this.slow && (this.game.phase !== 'result' || now - this.slow.start > this.slow.mo.length + SLOW_HOLD)) this.stopSlow()
     this.game.tone = display.look !== 'mono'
     this.stage.screen.setColor(MAT.BALL, BALL_COLORS[this.game.ballType.key])
-    this.stage.draw(this.grid(this.fr, now))
+    this.show(this.fr, now)
     const sl = this.slow
     if (sl) this.slowSound.update(sl.mo.replay, sl.mo.recTime(now - sl.start), null, SLOW)
     else this.sound.update(this.game.replay, now - this.game.t0, this.bannerWord(now))
@@ -789,36 +797,40 @@ export class GameScene implements Scene {
   }
 
   /**
-   * 這一格的畫面。畫面不會動的時候（瞄準的三步、球瓶停下來一陣子之後）沿用上一格畫好的 Grid：
-   * 不用重跑光線追蹤，stage.draw() 看到同一個 Grid 也不重傳、不重畫。玩家大部分時間都在瞄準，手機上可以省不少電。
+   * 這一格要畫什麼（core/picture.ts 的 Picture；怎麼畫由 Stage.show() 照畫質決定）。
+   * 畫面不會動的時候（瞄準的三步、球瓶停下來一陣子之後）給 stillKey()：上一格算好的直接沿用，
+   * 不用重跑光線追蹤、也不重傳、不重畫。玩家大部分時間都在瞄準，手機上可以省不少電。
    */
-  private grid(fr: Frame, now: number): Grid {
+  private show(fr: Frame, now: number): void {
+    const pic = this.pic
+    pic.fr = fr
+    pic.arrows = false
+    pic.inset = null
+    pic.banner = null
     const sl = this.slow
     if (sl) {
       // 慢動作重播：鏡頭的位置看畫面的形狀決定，畫面大小變了就重算
       if (sl.fr !== fr) Object.assign(sl, { mo: new SlowMo(sl.mo.replay, fr), fr })
-      return render(fr, sl.mo.view(now - sl.start), this.game.tone)
+      pic.view = sl.mo.view(now - sl.start)
+      this.stage.show(pic, null)
+      return
     }
-    const key = this.stillKey(now)
-    const s = this.still
-    if (key !== null && s !== null && s.key === key && s.fr === fr) return s.grid
     const g = this.game
-    // 跟 Game.frame() 一樣，只是大字由這裡決定（多了 SPARE、DOUBLE、TURKEY!）；瞄準時箭頭上疊 ^
-    const view = g.view(now)
-    const grid = render(fr, view, g.tone)
+    const key = this.stillKey(now)
+    // 畫面靜止的時候不用重算鏡頭（Stage 會沿用上一格；Frame 變了的話它會重畫，那時 still 也會清掉）
+    if (key === null || key !== this.still?.key || this.still.fr !== fr) {
+      // 跟 Game.frame() 一樣，只是大字由這裡決定（多了 SPARE、DOUBLE、TURKEY!）；瞄準時箭頭上疊 ^、望遠小窗
+      this.still = key === null ? null : { key, fr, view: g.view(now) }
+    }
+    pic.view = this.still?.view ?? g.view(now)
     if (g.replay === null) {
-      putArrows(grid, fr, view.cam)
-      const ins = this.inset(fr, view.cam)
-      if (ins) {
-        const sub = render(ins.frame, view, g.tone)
-        putAimMark(sub, ins.frame, view.cam, view.guide)
-        putInset(grid, sub, ins.i0, ins.j0)
-      }
+      pic.arrows = true
+      pic.inset = this.inset(fr, pic.view.cam)
+      pic.aimScale = Math.max(1, Math.round(density())) // 1.5× 以上箭頭放大（格子變小，箭頭不能跟著變小）
     }
     const word = this.bannerWord(now)
-    if (word) putBanner(grid, word, g.bannerRow(fr.H))
-    this.still = key === null ? null : { key, fr, grid }
-    return grid
+    if (word) pic.banner = { word, row: g.bannerRow(fr.H), scale: Math.max(1, Math.floor(density())) }
+    this.stage.show(pic, key)
   }
 
   /** 瞄準時的望遠小窗：放多大、放在哪裡（關掉、放不下是 null） */

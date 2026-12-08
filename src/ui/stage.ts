@@ -2,11 +2,28 @@
  * 畫面區：一個會自己配合大小的 <canvas>，加上幾個 DOM 小工具。
  * 能用 WebGL2 的話，畫面其實是疊在上面的 WebGL canvas 畫的（platform/webgl.ts），原本的 canvas 藏起來、不畫；
  * 不能用才用 Canvas 2D 畫在原本的 canvas 上。
+ *
+ * 保齡球的畫面（遊戲、自動示範）用 show() 交一格的描述（core/picture.ts 的 Picture），由這裡照畫質決定怎麼畫：
+ * ASCII 70 階整個在 GPU 上算（platform/gpu-scene.ts），原本的畫質是 CPU 畫成 Grid 再 draw()。
  */
+import { paintGrid, type Picture } from '../core/picture'
 import type { Grid } from '../core/render'
+import type { GpuLook } from '../platform/gpu-scene'
+import { HiAtlas } from '../platform/hifi-atlas'
 import { AsciiScreen, type FitOptions, type Look, type ScreenOptions } from '../platform/screen'
-import { crtTooSlow, display } from '../platform/settings'
+import { crtTooSlow, display, quality } from '../platform/settings'
 import { getWebGL } from '../platform/webgl'
+
+let stageIds = 0
+let compareAsked = false
+
+/**
+ * 除錯（網址加 ?debug、按 K）：下一格用 GPU、CPU 各算一次，比每一格的亮度、花紋、是什麼東西（GpuScene.compare()），
+ * 結果印在 console，也放在 globalThis.__gpuCompare。改了 render.ts 或 gpu-glsl.ts 的光線追蹤之後用
+ */
+export function askGpuCompare(): void {
+  compareAsked = true
+}
 
 /** 建立元素：h('div', { class: 'x' }, '文字', 子元素…) */
 export function h<K extends keyof HTMLElementTagNameMap>(
@@ -37,6 +54,13 @@ export class Stage {
   private glOn = false
   private look: Look = { color: true, glow: true }
   private drawn2d: { grid: Grid; color: boolean; glow: boolean; atlas: number; pal: number } | null = null
+  private fitKey = ''
+  private readonly id = ++stageIds // GPU 那邊只有一份，靜止的畫面要分得出是哪個畫面的
+  private hiAtlas: HiAtlas | null = null
+  private gpuLook: GpuLook = { look: 'color', glow: true, pal: new Uint8Array(0), palVer: 0, still: null }
+  private stillGrid: { key: string; fr: Picture['fr']; grid: Grid } | null = null // 原本的畫質：畫面靜止時沿用的那一格
+  private lastFr: Picture['fr'] | null = null
+  private frVer = 0 // Frame 換了一個（格數一樣、鏡頭不同也算）就加 1
 
   constructor(glyphs: string, private fitOptions: () => FitOptions, opt: ScreenOptions = {}) {
     const canvas = h('canvas', { class: 'screen', 'aria-hidden': 'true' })
@@ -54,11 +78,14 @@ export class Stage {
   /** 需要的話重新決定格數、格子大小；格數變了回傳 true（要重建 Frame）。 */
   update(): boolean {
     const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1))
-    if (!this.dirty && dpr === this.screen.dpr) return false
+    const opt = this.fitOptions()
+    const key = `${opt.maxCols} ${opt.maxRows} ${opt.minCell}` // 密度改了，格數也要重算
+    if (!this.dirty && dpr === this.screen.dpr && key === this.fitKey) return false
     this.dirty = false
     const rect = this.el.getBoundingClientRect()
     if (rect.width < 10 || rect.height < 10) return false
-    const changed = this.screen.fit(rect.width, rect.height, this.fitOptions())
+    this.fitKey = key
+    const changed = this.screen.fit(rect.width, rect.height, opt)
     // 置中，並對齊實體像素（不然字會糊）
     const cssW = this.screen.canvas.width / dpr
     const cssH = this.screen.canvas.height / dpr
@@ -81,10 +108,7 @@ export class Stage {
     const gl = getWebGL()
     let on = false
     if (gl) {
-      if (gl.canvas.parentElement !== this.el) {
-        this.el.append(gl.canvas) // 整個網頁共用一個，搬到這個畫面來
-        gl.resetWatch()
-      }
+      this.adopt(gl)
       on = gl.draw(screen, grid, look, display.crt)
       if (on && display.crt && gl.slow) crtTooSlow()
     }
@@ -97,6 +121,68 @@ export class Stage {
         this.drawn2d = { grid, color: look.color, glow: look.glow, atlas: screen.atlasVersion, pal: screen.paletteVersion }
       }
     } else this.drawn2d = null // 換回 Canvas 2D 時（WebGL 掉了）一定要重畫
+    this.setGlOn(on)
+  }
+
+  /**
+   * 畫保齡球的一格（遊戲、自動示範）。畫質是 ASCII 70 階、GPU 也能用的話整個在 GPU 上算；不然 CPU 畫成 Grid（原本的畫質）。
+   * still：畫面不會動的時候（瞄準、球瓶停下來之後）給一樣的字串，上一次算好的就直接沿用，不用重算
+   * （不同的畫面要給不同的字串；同一個字串、同一個 Frame 一定要是同一個畫面）
+   */
+  show(pic: Picture, still: string | null): void {
+    const gl = quality() === 'ascii' ? getWebGL() : null
+    const gpu = gl?.scene() ?? null
+    if (gl && gpu) {
+      const { screen } = this
+      const look = this.gpuLook
+      look.look = display.look
+      look.glow = display.glow
+      look.pal = screen.palette
+      look.palVer = screen.paletteVersion
+      if (pic.fr !== this.lastFr) {
+        this.lastFr = pic.fr
+        this.frVer++
+      }
+      look.still = still === null ? null : `${this.id} ${this.frVer} ${still}`
+      if (compareAsked) {
+        compareAsked = false
+        const msg = gpu.compare(pic.fr, pic)
+        ;(globalThis as { __gpuCompare?: string }).__gpuCompare = msg
+        gpu.forget() // compare() 動過 GPU 的狀態，下一格整個重算
+      }
+      if (gpu.render(pic, look)) {
+        this.adopt(gl)
+        this.hiAtlas ??= new HiAtlas()
+        const o = gpu.out
+        if (gl.drawHiTex(screen, this.hiAtlas, pic.fr.W, pic.fr.H, o.cells, o.rgb, o.glow, display.crt, gpu.reused)) {
+          if (display.crt && gl.slow) crtTooSlow()
+          this.drawn2d = null
+          this.setGlOn(true)
+          return
+        }
+      }
+    }
+    const tone = display.look !== 'mono'
+    const key = still === null ? null : `${still} ${tone}`
+    const c = this.stillGrid
+    let grid: Grid
+    if (key !== null && c !== null && c.key === key && c.fr === pic.fr) grid = c.grid
+    else {
+      grid = paintGrid(pic, tone)
+      this.stillGrid = key === null ? null : { key, fr: pic.fr, grid }
+    }
+    this.draw(grid)
+  }
+
+  /** 整個網頁共用一個 WebGL canvas：搬到這個畫面來 */
+  private adopt(gl: NonNullable<ReturnType<typeof getWebGL>>): void {
+    if (gl.canvas.parentElement !== this.el) {
+      this.el.append(gl.canvas)
+      gl.resetWatch()
+    }
+  }
+
+  private setGlOn(on: boolean): void {
     if (on !== this.glOn) {
       this.glOn = on
       this.el.classList.toggle('gl-on', on)

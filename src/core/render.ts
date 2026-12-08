@@ -964,6 +964,15 @@ function scratch(fr: Frame): Scratch {
   return s
 }
 
+/**
+ * 除錯用（網頁版才有）：fr 最近一次 render() 每一格的亮度、花紋，和哪些格子是輪廓（輪廓的格子是 8 條視線平均的）。
+ * 拿來跟 GPU 版（platform/gpu-scene.ts）逐格比；render() 的輸出不受影響
+ */
+export function lastShade(fr: Frame): { vals: Float64Array; tex: Float64Array; edge: Uint8Array } | null {
+  const s = SCRATCH.get(fr)
+  return s ? { vals: s.vals, tex: s.tex, edge: s.isEdge } : null
+}
+
 /** 畫一格：回傳 Grid（之後還可以用 put 疊上文字）。 */
 export function render(fr: Frame, view: View, tone = true): Grid {
   const { W, H, rays } = fr
@@ -1249,8 +1258,23 @@ const ARROW_TONE = 247 // 灰階：比球道（大約 236～240）亮一截，�
  * 只疊在看得到球道的格子（被球、瞄準線蓋住的就不疊）。render() 的輸出不變，跟 Python 版的比對不受影響。
  */
 export function putArrows(grid: Grid, fr: Frame, cam: Vec3): void {
-  const { W, H, chars, tone, mat } = grid
+  const { chars, tone, mat } = grid
+  for (const idx of arrowCells(fr, cam)) {
+    if ((mat[idx] & 0x7f) !== MAT.LANE) continue
+    chars[idx] = ARROW_CHAR
+    if (tone) tone[idx] = ARROW_TONE
+    mat[idx] = MAT.ARROW | LITERAL
+  }
+}
+
+/**
+ * 7 個箭頭的 ^ 落在哪幾格（不管那一格看不看得到球道；putArrows() 只疊在看得到球道的格子）。
+ * ASCII 70 階（GPU 畫的）也用它：那邊在 GPU 上才知道那一格是不是球道（網頁版才有）
+ */
+export function arrowCells(fr: Frame, cam: Vec3): number[] {
+  const { W, H } = fr
   const [ox, oy, oz] = cam
+  const out: number[] = []
   for (let k = 1; k <= 7; k++) {
     const [x, z] = arrowSpot(k)
     // 鏡頭只會移動、不會轉：投影到畫面上就是除以往前的距離
@@ -1262,38 +1286,99 @@ export function putArrows(grid: Grid, fr: Frame, cam: Vec3): void {
     const i = Math.floor((x - ox) / f / fr.dsx + fr.cx)
     const j = Math.floor(fr.cy - (u / f) * fr.focal)
     if (i < 0 || i >= W || j < 0 || j >= H) continue
-    const idx = j * W + i
-    if ((mat[idx] & 0x7f) !== MAT.LANE) continue
-    chars[idx] = ARROW_CHAR
-    if (tone) tone[idx] = ARROW_TONE
-    mat[idx] = MAT.ARROW | LITERAL
+    out.push(j * W + i)
   }
+  return out
 }
 
-const AIM_MARK = [94, 124] // '^'、'|'：疊成往上指的箭頭
+/** putArrows() 疊的字和灰階（ASCII 70 階也用） */
+export const ARROW_GLYPH = { char: ARROW_CHAR, tone: ARROW_TONE } as const
+
 const AIM_MARK_TONE = 255
+
+/** 小窗裡的瞄準箭頭：疊哪幾格（[第幾格, 字碼]），和周圍要塗黑的一圈（halo） */
+export interface AimMark {
+  marks: [number, number][]
+  halo: number[]
+}
 
 /**
  * 望遠小窗裡的瞄準點（網頁版才有）：地上的綠線（view.guide）照同一個方向一直延伸到 1 號瓶那一排，
- * 在那一點前面一格（不蓋到瓶）疊一個綠色往上指的箭頭（^，下面一格是 |），看得出這條線會打到哪裡。
- * 是直線的延伸，不管球會不會勾。
+ * 在那一點前面一格（不蓋到瓶）疊一個綠色往上指的箭頭，看得出這條線會打到哪裡。是直線的延伸，不管球會不會勾。
+ *
+ * - 箭頭：scale 1 是 ^ 下面一格 |；密度高（格子小）的時候放大成 scale 倍：箭頭的頭 scale 列（往下每列多開一格 / | \），
+ *   桿 scale 列。不放大的話，格子變小箭頭跟著變小，ASCII 70 階的字又比較密，就看不出來了
+ * - 箭頭周圍一圈塗黑（空白），從四周的字裡跳出來；箭頭尖端上面那一列不塗（那裡就是要打的地方），
+ *   球、球瓶的格子也不塗（ASCII 70 階由 GPU 判斷，見 core/picture.ts 的 OVER.CLEAR）
+ *
  * 跟 putArrows() 一樣是 render() 之後才疊上去的。
  */
-export function putAimMark(grid: Grid, fr: Frame, cam: Vec3, guide: View['guide']): void {
-  if (!guide) return
-  const [gx, gz, slope] = guide
-  const s = fr.spot(cam, [gx + slope * (LANE_LEN - gz), 0, LANE_LEN])
-  if (s === null) return
-  const i = Math.floor(s[0])
-  const j = Math.min(grid.H - 1, Math.floor(s[1]) + 1) // 小窗放大得少的話，球瓶前面可能不到一列，就畫在最下面那列
-  if (i < 0 || i >= grid.W || j < 0) return
-  for (let n = 0; n < AIM_MARK.length && j + n < grid.H; n++) {
-    const k = (j + n) * grid.W + i
-    grid.chars[k] = AIM_MARK[n]
+export function putAimMark(grid: Grid, fr: Frame, cam: Vec3, guide: View['guide'], scale = 1): void {
+  const { marks, halo } = aimMarkCells(fr, cam, guide, scale)
+  for (const k of halo) {
+    if (isObjectMat(grid.mat[k])) continue
+    grid.chars[k] = 32
+    if (grid.tone) grid.tone[k] = 0
+    grid.mat[k] = MAT.LENS | LITERAL
+  }
+  for (const [k, code] of marks) {
+    grid.chars[k] = code
     if (grid.tone) grid.tone[k] = AIM_MARK_TONE
     grid.mat[k] = MAT.GUIDE | LITERAL
   }
 }
+
+/** 這一格畫的是球或球瓶（瞄準箭頭的黑框不蓋） */
+export function isObjectMat(m: number): boolean {
+  const k = m & 0x7f
+  return k === MAT.BALL || k === MAT.PIN || k === MAT.STRIPE
+}
+
+/** putAimMark() 疊在哪幾格、塗黑哪幾格（ASCII 70 階也用，網頁版才有） */
+export function aimMarkCells(fr: Frame, cam: Vec3, guide: View['guide'], scale = 1): AimMark {
+  const out: AimMark = { marks: [], halo: [] }
+  if (!guide) return out
+  const [gx, gz, slope] = guide
+  const p = fr.spot(cam, [gx + slope * (LANE_LEN - gz), 0, LANE_LEN])
+  if (p === null) return out
+  const i = Math.floor(p[0])
+  const j = Math.min(fr.H - 1, Math.floor(p[1]) + 1) // 小窗放大得少的話，球瓶前面可能不到一列，就畫在最下面那列
+  if (i < 0 || i >= fr.W || j < 0) return out
+  const n = Math.max(1, Math.trunc(scale))
+  const on = new Set<number>()
+  const put = (x: number, y: number, code: number): void => {
+    if (x < 0 || x >= fr.W || y >= fr.H) return
+    const k = y * fr.W + x
+    out.marks.push([k, code])
+    on.add(k)
+  }
+  put(i, j, 94) // ^
+  for (let r = 1; r < n; r++) {
+    put(i - r, j + r, 47) // /
+    put(i, j + r, 124) // |
+    put(i + r, j + r, 92) // \
+  }
+  for (let r = n; r < 2 * n; r++) put(i, j + r, 124)
+  for (const [k] of out.marks) {
+    const x = k % fr.W
+    const y = Math.trunc(k / fr.W)
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const nx = x + dx
+        const ny = y + dy
+        if (ny < j || ny >= fr.H || nx < 0 || nx >= fr.W) continue
+        const q = ny * fr.W + nx
+        if (on.has(q)) continue
+        on.add(q)
+        out.halo.push(q)
+      }
+    }
+  }
+  return out
+}
+
+/** putAimMark() 的灰階 */
+export const AIM_GLYPH = { tone: AIM_MARK_TONE } as const
 
 /**
  * 望遠小窗的 Frame（網頁版才有）：跟 fr 同一個鏡頭、焦距長 zoom 倍，畫成 W × H 格，
@@ -1304,7 +1389,7 @@ export function lensFrame(fr: Frame, W: number, H: number, zoom: number, ci: num
   return new Frame(W, H, 0, { focal: fr.focal * zoom, cx: W / 2 - zoom * (ci - fr.cx), cy: H / 2 + zoom * (fr.cy - cj) })
 }
 
-const LENS_TONE = 244 // 小窗框的灰階（單色模式沒有）
+export const LENS_TONE = 244 // 小窗框的灰階（單色模式沒有）
 
 /**
  * 把望遠小窗 inset 加一圈框蓋進 grid：框的左上角在 (i0, j0)，整塊佔 (inset.W + 2) × (inset.H + 2) 格；超出畫面的部分不畫。
@@ -1363,14 +1448,19 @@ const FONT: Record<string, string[]> = {
   Y: ['#   #', ' # # ', '  #  ', '  #  ', '  #  '],
 }
 
-/** 大字的每一列（含上下左右的留白）。畫面夠寬就畫成兩倍寬。 */
-export function banner(text: string, W: number): string[] {
+/**
+ * 大字的每一列（含上下左右的留白）。畫面夠寬就畫成兩倍寬。
+ * scale（網頁版才有）：每一格再放大成 scale × scale 格，密度高的時候大字才不會變得很小；1 = 跟 Python 版一樣
+ */
+export function banner(text: string, W: number, scale = 1): string[] {
   let lines: string[] = []
   for (let r = 0; r < 5; r++) lines.push(Array.from(text, (c) => FONT[c][r]).join(' '))
-  if (lines[0].length * 2 + 4 <= W) lines = lines.map((line) => Array.from(line, (ch) => ch + ch).join(''))
+  if ((lines[0].length * 2 + 4) * scale <= W) lines = lines.map((line) => Array.from(line, (ch) => ch + ch).join(''))
   const width = lines[0].length + 4
   const pad = ' '.repeat(width)
-  return [pad, ...lines.map((line) => '  ' + line + '  '), pad]
+  const out = [pad, ...lines.map((line) => '  ' + line + '  '), pad]
+  if (scale <= 1) return out
+  return out.flatMap((line) => Array<string>(scale).fill(Array.from(line, (ch) => ch.repeat(scale)).join('')))
 }
 
 /** 大字一共幾列高（含上下留白） */
@@ -1380,9 +1470,14 @@ const BANNER_MAT: Record<string, number> = {
   'STRIKE!': MAT.STRIKE, DOUBLE: MAT.STRIKE, 'TURKEY!': MAT.TURKEY, SPARE: MAT.SPARE, GUTTER: MAT.GUTTER_WORD,
 }
 
-export function putBanner(grid: Grid, text: string, j0: number): void {
-  const lines = banner(text, grid.W)
+/** 大字是什麼顏色（MAT） */
+export function bannerMat(text: string): number {
+  return BANNER_MAT[text] ?? MAT.TEXT
+}
+
+export function putBanner(grid: Grid, text: string, j0: number, scale = 1): void {
+  const lines = banner(text, grid.W, scale)
   const i0 = Math.max(0, Math.trunc((grid.W - lines[0].length) / 2))
-  const m = BANNER_MAT[text] ?? MAT.TEXT
+  const m = bannerMat(text)
   lines.forEach((line, dj) => put(grid, j0 + dj, i0, line, m))
 }
